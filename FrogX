@@ -2,7 +2,7 @@
 FrogX PRISM v5.1 - Live Telemetry Edition
 Single-file Lua library for environments that support loadstring + game:HttpGet.
 Generic UI framework only. Feature callbacks are supplied by the developer.
-]=]
+]=]กไกไ
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
