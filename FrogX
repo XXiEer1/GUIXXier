@@ -1,7 +1,25 @@
 --[=[
-FrogX PRISM v5.1 - Live Telemetry Edition
+FrogX PRISM v5.1.1 - Live Telemetry Edition (fixed)
 Single-file Lua library for environments that support loadstring + game:HttpGet.
 Generic UI framework only. Feature callbacks are supplied by the developer.
+
+Fixes in 5.1.1:
+  * CreateTab was never closed (missing `return tab` / `end`), which caused a syntax
+    error at load and nested everything after it inside CreateTab.
+  * Window dragging could not move upward and could be pushed far off-screen.
+  * Theme switching now updates the whole UI (theme tables are mutated in place and
+    shell elements are bound to theme keys). Added FrogX:CycleTheme().
+  * Active tab highlight no longer disappears after click / hover.
+  * Sidebar labels are no longer permanently truncated after resizing.
+  * Content area no longer overlaps the performance panel.
+  * Escape now clears the search box; Ctrl+K no longer types "k" into it.
+  * Dropdown shows every option (scrollable) instead of silently dropping option 6+.
+  * Color picker palette no longer hides behind the next row / overflows.
+  * Slider handles decimal increments without float noise.
+  * Toast notifications slide correctly and stack from the bottom.
+  * Island (minimized pill) no longer peeks out of the top bar while hidden.
+  * Connections are tracked per window and released on Destroy.
+  * Avatar thumbnail now loads. LoadConfig now applies values to controls.
 ]=]
 
 local Players = game:GetService("Players")
@@ -14,7 +32,7 @@ local LocalPlayer = Players.LocalPlayer
 
 local FrogX = {}
 FrogX.__index = FrogX
-FrogX.Version = "5.1.0"
+FrogX.Version = "5.1.1"
 
 local Themes = {
     Prism = {
@@ -42,6 +60,13 @@ local Themes = {
         Success = Color3.fromRGB(64, 215, 155), Danger = Color3.fromRGB(255, 92, 112)
     }
 }
+local ThemeOrder = {"Prism", "Midnight", "Obsidian"}
+
+local function copyTheme(source)
+    local copy = {}
+    for key, value in pairs(source) do copy[key] = value end
+    return copy
+end
 
 local function make(className, props, parent)
     local obj = Instance.new(className)
@@ -73,11 +98,16 @@ local function text(parent, value, size, color, bold)
         Size = UDim2.new(1, 0, 0, 20), TextTruncate = Enum.TextTruncate.AtEnd
     }, parent)
 end
+
 local activeTweens = setmetatable({}, {__mode = "k"})
-local function tween(obj, duration, properties, style, direction)
-    if not obj or not obj.Parent then return nil end
+local function cancelTween(obj)
     local previous = activeTweens[obj]
     if previous then pcall(function() previous:Cancel() end) end
+    activeTweens[obj] = nil
+end
+local function tween(obj, duration, properties, style, direction)
+    if not obj or not obj.Parent then return nil end
+    cancelTween(obj)
     local info = TweenInfo.new(duration or 0.26, style or Enum.EasingStyle.Quint, direction or Enum.EasingDirection.Out)
     local tw = TweenService:Create(obj, info, properties)
     activeTweens[obj] = tw
@@ -87,46 +117,89 @@ local function tween(obj, duration, properties, style, direction)
     tw:Play()
     return tw
 end
-local function button(parent, label, theme, height)
+
+-- Buttons register a refresh function so FrogX:SetTheme can recolor them.
+-- restColor (optional) returns the button's resting color (used by active nav tabs).
+local buttonRefresh = setmetatable({}, {__mode = "k"})
+local function button(parent, label, theme, height, restColor)
+    local function rest()
+        if restColor then return restColor() end
+        return theme.Elevated
+    end
     local b = make("TextButton", {
         AutoButtonColor = false, Text = tostring(label or "Button"),
         Font = Enum.Font.GothamSemibold, TextSize = 12, TextColor3 = theme.Text,
-        BackgroundColor3 = theme.Elevated, Size = UDim2.new(1, 0, 0, height or 38)
+        BackgroundColor3 = rest(), Size = UDim2.new(1, 0, 0, height or 38)
     }, parent)
-    round(b, 10); outline(b, theme.Stroke, 0.35, 1)
-    b.MouseEnter:Connect(function() tween(b, 0.16, {BackgroundColor3 = theme.Card}) end)
-    b.MouseLeave:Connect(function() tween(b, 0.2, {BackgroundColor3 = theme.Elevated}) end)
+    round(b, 10)
+    local stroke = outline(b, theme.Stroke, 0.35, 1)
+    b.MouseEnter:Connect(function()
+        local base = rest()
+        tween(b, 0.16, {BackgroundColor3 = base == theme.Accent and theme.Accent or theme.Card})
+    end)
+    b.MouseLeave:Connect(function() tween(b, 0.2, {BackgroundColor3 = rest()}) end)
     b.Activated:Connect(function()
         tween(b, 0.08, {BackgroundColor3 = theme.Accent})
-        task.delay(0.09, function() if b.Parent then tween(b, 0.18, {BackgroundColor3 = theme.Elevated}) end end)
+        task.delay(0.09, function() if b.Parent then tween(b, 0.18, {BackgroundColor3 = rest()}) end end)
     end)
+    buttonRefresh[b] = function()
+        cancelTween(b)
+        b.BackgroundColor3 = rest()
+        b.TextColor3 = theme.Text
+        stroke.Color = theme.Stroke
+    end
+    b.Destroying:Connect(function() buttonRefresh[b] = nil end)
     return b
 end
 
 function FrogX.new(options)
     options = options or {}
-    local themeName = options.Theme or "Prism"
+    local themeName = Themes[options.Theme] and options.Theme or "Prism"
     return setmetatable({
-        Windows = {}, ThemeName = Themes[themeName] and themeName or "Prism",
-        Theme = Themes[themeName] or Themes.Prism, Connections = {}, _config = {}
+        Windows = {}, ThemeName = themeName,
+        -- Per-library copy that is mutated in place on SetTheme, so every closure
+        -- holding a reference to it always sees the current colors.
+        Theme = copyTheme(Themes[themeName]), Connections = {}, _config = {}
     }, FrogX)
 end
 
 function FrogX:SetTheme(name)
     local selected = Themes[name]
     if not selected then return false end
-    self.ThemeName, self.Theme = name, selected
+    self.ThemeName = name
+    for key, value in pairs(selected) do self.Theme[key] = value end
+    for obj, refresh in pairs(buttonRefresh) do
+        if obj.Parent then pcall(refresh) end
+    end
     for _, win in ipairs(self.Windows) do if win.RefreshTheme then win:RefreshTheme() end end
     return true
+end
+
+function FrogX:CycleTheme()
+    local index = table.find(ThemeOrder, self.ThemeName) or 0
+    local nextName = ThemeOrder[(index % #ThemeOrder) + 1]
+    self:SetTheme(nextName)
+    return nextName
 end
 
 function FrogX:GetConfig()
     return HttpService:JSONEncode(self._config)
 end
-function FrogX:LoadConfig(source)
+
+-- silent = true applies values to the controls without firing their callbacks.
+function FrogX:LoadConfig(source, silent)
     local ok, decoded = pcall(function() return HttpService:JSONDecode(source) end)
     if not ok or type(decoded) ~= "table" then return false, "Invalid config JSON" end
     self._config = decoded
+    for _, win in ipairs(self.Windows) do
+        for _, tab in ipairs(win.Tabs) do
+            for _, element in ipairs(tab.Elements) do
+                if element.Key and element.Apply and decoded[element.Key] ~= nil then
+                    pcall(element.Apply, decoded[element.Key], not silent)
+                end
+            end
+        end
+    end
     return true, decoded
 end
 function FrogX:GetValue(key) return self._config[key] end
@@ -136,20 +209,24 @@ function FrogX:Notify(data)
     local win = self.Windows[1]
     if not win or not win.ToastHolder then return end
     local th = self.Theme
-    local toast = make("Frame", {BackgroundColor3 = th.Panel, BackgroundTransparency = 0.08, Size = UDim2.new(1, 0, 0, 72)}, win.ToastHolder)
+    -- The slot is laid out by UIListLayout; the toast inside it can be tweened freely.
+    local slot = make("Frame", {BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 72)}, win.ToastHolder)
+    local toast = make("Frame", {
+        BackgroundColor3 = th.Panel, BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(24, 0), Size = UDim2.fromScale(1, 1)
+    }, slot)
     round(toast, 13); outline(toast, th.Accent, 0.15, 1.3)
     local title = text(toast, data.Title or "FrogX", 13, th.Text, true)
     title.Position = UDim2.fromOffset(16, 7); title.Size = UDim2.new(1, -28, 0, 20)
     local body = text(toast, data.Content or "", 11, th.Muted, false)
     body.Position = UDim2.fromOffset(16, 29); body.Size = UDim2.new(1, -28, 0, 32); body.TextWrapped = true
-    toast.Position = UDim2.fromOffset(24, 0); toast.BackgroundTransparency = 1
     tween(toast, 0.28, {Position = UDim2.fromOffset(0, 0), BackgroundTransparency = 0.08}, Enum.EasingStyle.Quint)
     task.delay(data.Duration or 3, function()
         if toast.Parent then
             local out = tween(toast, 0.22, {Position = UDim2.fromOffset(30, 0), BackgroundTransparency = 1})
             if out then out.Completed:Wait() end
-            if toast.Parent then toast:Destroy() end
         end
+        if slot.Parent then slot:Destroy() end
     end)
 end
 
@@ -157,22 +234,45 @@ function FrogX:CreateWindow(options)
     options = options or {}
     local th = self.Theme
     local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+    if #self.Windows == 0 then
+        local old = playerGui:FindFirstChild("FrogX_PRISM")
+        if old then old:Destroy() end
+    end
     local gui = make("ScreenGui", {
         Name = "FrogX_PRISM", ResetOnSpawn = false,
         ZIndexBehavior = Enum.ZIndexBehavior.Sibling, IgnoreGuiInset = false,
         DisplayOrder = 900
     }, playerGui)
 
+    -- Per-window bookkeeping -------------------------------------------------
+    local conns = {}
+    local function track(connection)
+        table.insert(conns, connection)
+        return connection
+    end
+    local themed = {}
+    local function bind(obj, prop, key)
+        table.insert(themed, {obj, prop, key})
+        return obj
+    end
+    local function strokeOf(obj, key, transparency, thickness)
+        local stroke = outline(obj, th[key], transparency, thickness)
+        bind(stroke, "Color", key)
+        return stroke
+    end
+
     local root = make("Frame", {
         Name = "MainWindow", AnchorPoint = Vector2.new(0.5, 0.5),
         Position = UDim2.fromScale(0.5, 0.52), Size = UDim2.fromOffset(1040, 650),
         BackgroundColor3 = th.Background, BorderSizePixel = 0, ClipsDescendants = true
     }, gui)
-    round(root, 22); outline(root, th.Accent, 0.08, 1.5)
-    make("UIGradient", {Color = ColorSequence.new(th.Background, th.Panel), Rotation = 35}, root)
+    round(root, 22)
+    local rootStroke = outline(root, th.Accent, 0.08, 1.5)
+    local rootGradient = make("UIGradient", {Color = ColorSequence.new(th.Background, th.Panel), Rotation = 35}, root)
 
     local uiScale = make("UIScale", {Scale = 1}, root)
     local compact = false
+    local responsive -- assigned below; called from fit() on viewport changes
     local function fit()
         local camera = workspace.CurrentCamera
         if not camera then return end
@@ -183,6 +283,7 @@ function FrogX:CreateWindow(options)
         root.Size = UDim2.fromOffset(width, height)
         root.Position = UDim2.fromScale(0.5, 0.5)
         uiScale.Scale = 1
+        if responsive then responsive() end
     end
     fit()
     local viewportConnection
@@ -192,22 +293,22 @@ function FrogX:CreateWindow(options)
         if camera then viewportConnection = camera:GetPropertyChangedSignal("ViewportSize"):Connect(fit) end
     end
     bindCamera()
-    table.insert(self.Connections, workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCamera))
+    track(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCamera))
 
     local top = make("Frame", {BackgroundColor3 = th.Panel, Size = UDim2.new(1, 0, 0, 62), BorderSizePixel = 0}, root)
-    local brand = text(top, "FROGX  /  PRISM", 16, th.Text, true)
+    local brand = text(top, options.Title or "FROGX  /  PRISM", 16, th.Text, true)
     brand.Position = UDim2.fromOffset(22, 10); brand.Size = UDim2.fromOffset(220, 24)
-    local sub = text(top, "PREMIUM INTERFACE FRAMEWORK", 8, th.Muted, false)
+    local sub = text(top, options.Subtitle or "PREMIUM INTERFACE FRAMEWORK", 8, th.Muted, false)
     sub.Position = UDim2.fromOffset(23, 34); sub.Size = UDim2.fromOffset(220, 14)
     local search = make("TextBox", {
         ClearTextOnFocus = false, Text = "", PlaceholderText = "Search components and commands...   Ctrl + K",
         Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = th.Text, PlaceholderColor3 = th.Muted,
         BackgroundColor3 = th.Card, BorderSizePixel = 0, Position = UDim2.new(0.5, -190, 0, 13),
-        Size = UDim2.new(0, 380, 0, 36)
+        Size = UDim2.new(0, 380, 0, 36), TextXAlignment = Enum.TextXAlignment.Left
     }, top)
     round(search, 11); padding(search, 10)
     local vip = make("TextLabel", {
-        Text = "VIP++", Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = th.Gold,
+        Text = options.Badge or "VIP++", Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = th.Gold,
         BackgroundColor3 = Color3.fromRGB(67, 45, 25), BorderSizePixel = 0,
         AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -54, 0, 13), Size = UDim2.fromOffset(76, 36)
     }, top)
@@ -221,12 +322,19 @@ function FrogX:CreateWindow(options)
     local sidebar = make("Frame", {BackgroundColor3 = th.Panel, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 62), Size = UDim2.new(0, 178, 1, -62)}, root)
     padding(sidebar, 12)
     local profile = make("Frame", {BackgroundColor3 = th.Card, Size = UDim2.new(1, 0, 0, 74), BorderSizePixel = 0}, sidebar)
-    round(profile, 13); outline(profile, th.Stroke, 0.3, 1)
+    round(profile, 13)
+    local profileStroke = outline(profile, th.Stroke, 0.3, 1)
     local avatar = make("ImageLabel", {
         BackgroundColor3 = th.Elevated, Size = UDim2.fromOffset(44, 44), Position = UDim2.fromOffset(9, 14),
         Image = "", BorderSizePixel = 0
     }, profile)
     round(avatar, 22)
+    task.spawn(function()
+        local ok, image = pcall(function()
+            return Players:GetUserThumbnailAsync(LocalPlayer.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+        end)
+        if ok and image and avatar.Parent then avatar.Image = image end
+    end)
     local nameLabel = text(profile, LocalPlayer.DisplayName, 12, th.Text, true)
     nameLabel.Position = UDim2.fromOffset(62, 14); nameLabel.Size = UDim2.new(1, -68, 0, 18)
     local memberLabel = text(profile, "PRISM MEMBER", 8, th.Muted, false)
@@ -242,12 +350,15 @@ function FrogX:CreateWindow(options)
     }, sidebar)
     verticalList(nav, 7)
     local core = make("Frame", {BackgroundColor3 = th.Card, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, 42)}, sidebar)
-    round(core, 10); outline(core, th.Gold, 0.55, 1)
-    local coreText = text(core, "PRISM CORE  |  v5.1", 9, th.Gold, true); coreText.Position = UDim2.fromOffset(9, 0)
+    round(core, 10)
+    local coreStroke = outline(core, th.Gold, 0.55, 1)
+    local coreText = text(core, "PRISM CORE  |  v" .. string.match(FrogX.Version, "^%d+%.%d+"), 9, th.Gold, true)
+    coreText.Position = UDim2.fromOffset(9, 0); coreText.Size = UDim2.new(1, -18, 1, 0)
 
     local right = make("Frame", {BackgroundTransparency = 1, Position = UDim2.new(1, -210, 0, 72), Size = UDim2.new(0, 198, 1, -84)}, root)
     local stats = make("Frame", {BackgroundColor3 = th.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 194)}, right)
-    round(stats, 15); outline(stats, th.Stroke, 0.25, 1)
+    round(stats, 15)
+    local statsStroke = outline(stats, th.Stroke, 0.25, 1)
     local statsTitle = text(stats, "LIVE PERFORMANCE", 10, th.Text, true); statsTitle.Position = UDim2.fromOffset(13, 12); statsTitle.Size = UDim2.new(1, -26, 0, 18)
     local fpsText = text(stats, "-- FPS", 23, th.Success, true); fpsText.Position = UDim2.fromOffset(13, 35); fpsText.Size = UDim2.new(0.52, -8, 0, 30)
     local pingValue = text(stats, "-- ms", 17, th.Accent2, true); pingValue.Position = UDim2.new(0.52, 0, 0, 39); pingValue.Size = UDim2.new(0.48, -12, 0, 24)
@@ -264,7 +375,8 @@ function FrogX:CreateWindow(options)
         round(bar, 4); bars[i] = bar
     end
     local live = make("Frame", {BackgroundColor3 = th.Card, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 204), Size = UDim2.new(1, 0, 0, 112)}, right)
-    round(live, 15); outline(live, th.Stroke, 0.25, 1)
+    round(live, 15)
+    local liveStroke = outline(live, th.Stroke, 0.25, 1)
     local liveTitle = text(live, "LIVE MODULE", 9, th.Muted, true); liveTitle.Position = UDim2.fromOffset(13, 10)
     local liveName = text(live, "Prism Ambient", 13, th.Text, true); liveName.Position = UDim2.fromOffset(13, 34)
     local liveDesc = text(live, "Motion engine active", 9, th.Muted, false); liveDesc.Position = UDim2.fromOffset(13, 57)
@@ -272,28 +384,55 @@ function FrogX:CreateWindow(options)
     round(readyDot, 4)
     local ready = text(live, "SYSTEM READY", 9, th.Success, true); ready.Position = UDim2.fromOffset(25, 77)
 
-    local content = make("Frame", {BackgroundTransparency = 1, Position = UDim2.fromOffset(190, 72), Size = UDim2.new(1, -414, 1, -84)}, root)
+    local content = make("Frame", {BackgroundTransparency = 1, Position = UDim2.fromOffset(190, 72), Size = UDim2.new(1, -412, 1, -84)}, root)
     local toastHolder = make("Frame", {BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -14, 1, -14), Size = UDim2.fromOffset(270, 230)}, root)
-    verticalList(toastHolder, 8)
+    local toastLayout = verticalList(toastHolder, 8)
+    toastLayout.VerticalAlignment = Enum.VerticalAlignment.Bottom
 
     local win = {
         Library = self, Gui = gui, Root = root, Top = top, Sidebar = sidebar, RightPanel = right,
         Content = content, Nav = nav, Tabs = {}, ActiveTab = nil, Search = search,
         ToastHolder = toastHolder, Theme = th, _fpsText = fpsText, _pingText = pingText,
-        _bars = bars, _pingValue = pingValue, _pingFill = pingFill, _compact = function() return compact end
+        _bars = bars, _pingValue = pingValue, _pingFill = pingFill,
+        _compact = function() return compact end, _monitorWanted = true
     }
     table.insert(self.Windows, win)
 
-    local minimized = false
+    function win:Bind(obj, prop, key) return bind(obj, prop, key) end
+
+    local islandStroke
+    local minimized, animating = false, false
     local island = make("TextButton", {
         Name = "PrismIsland", Text = "FROGX  |  PRISM", Font = Enum.Font.GothamBold, TextSize = 10,
         TextColor3 = th.Text, BackgroundColor3 = Color3.fromRGB(5, 5, 9), BorderSizePixel = 0,
-        AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, -54), Size = UDim2.fromOffset(176, 38),
-        Visible = true, AutoButtonColor = false, ZIndex = 50
+        AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, -60), Size = UDim2.fromOffset(176, 38),
+        Visible = false, AutoButtonColor = false, ZIndex = 50
     }, gui)
-    round(island, 20); outline(island, th.Accent, 0.1, 1.3)
+    round(island, 20)
+    islandStroke = outline(island, th.Accent, 0.1, 1.3)
+
+    for _, entry in ipairs({
+        {root, "BackgroundColor3", "Background"}, {rootStroke, "Color", "Accent"},
+        {top, "BackgroundColor3", "Panel"}, {brand, "TextColor3", "Text"}, {sub, "TextColor3", "Muted"},
+        {search, "BackgroundColor3", "Card"}, {search, "TextColor3", "Text"}, {search, "PlaceholderColor3", "Muted"},
+        {vip, "TextColor3", "Gold"}, {close, "TextColor3", "Muted"},
+        {sidebar, "BackgroundColor3", "Panel"}, {profile, "BackgroundColor3", "Card"}, {profileStroke, "Color", "Stroke"},
+        {avatar, "BackgroundColor3", "Elevated"}, {nameLabel, "TextColor3", "Text"}, {memberLabel, "TextColor3", "Muted"},
+        {access, "TextColor3", "Gold"}, {navTitle, "TextColor3", "Muted"}, {nav, "ScrollBarImageColor3", "Accent"},
+        {core, "BackgroundColor3", "Card"}, {coreStroke, "Color", "Gold"}, {coreText, "TextColor3", "Gold"},
+        {stats, "BackgroundColor3", "Card"}, {statsStroke, "Color", "Stroke"}, {statsTitle, "TextColor3", "Text"},
+        {fpsText, "TextColor3", "Success"}, {pingValue, "TextColor3", "Accent2"}, {pingCaption, "TextColor3", "Muted"},
+        {pingText, "TextColor3", "Muted"}, {pingTrack, "BackgroundColor3", "Elevated"},
+        {live, "BackgroundColor3", "Card"}, {liveStroke, "Color", "Stroke"}, {liveTitle, "TextColor3", "Muted"},
+        {liveName, "TextColor3", "Text"}, {liveDesc, "TextColor3", "Muted"}, {readyDot, "BackgroundColor3", "Success"},
+        {ready, "TextColor3", "Success"}, {island, "TextColor3", "Text"}, {islandStroke, "Color", "Accent"}
+    }) do
+        bind(entry[1], entry[2], entry[3])
+    end
+
     local function restore()
-        if not minimized then return end
+        if not minimized or animating then return end
+        animating = true
         minimized = false
         local camera = workspace.CurrentCamera
         local vp = camera and camera.ViewportSize or Vector2.new(1280, 720)
@@ -301,43 +440,56 @@ function FrogX:CreateWindow(options)
         root.Visible = true
         root.Size = UDim2.fromOffset(220, 62)
         root.Position = UDim2.new(0.5, 0, 0, 44)
-        tween(island, 0.22, {Position = UDim2.new(0.5, 0, 0, -54)})
+        tween(island, 0.22, {Position = UDim2.new(0.5, 0, 0, -60)})
         local t = tween(root, 0.42, {Size = UDim2.fromOffset(targetSize.X, targetSize.Y), Position = UDim2.fromScale(0.5, 0.5)}, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
         if t then t.Completed:Wait() end
+        island.Visible = false
         fit()
+        animating = false
     end
     local function minimize()
-        if minimized then return end
+        if minimized or animating then return end
+        animating = true
         minimized = true
         local t = tween(root, 0.34, {Size = UDim2.fromOffset(220, 62), Position = UDim2.new(0.5, 0, 0, 44)}, Enum.EasingStyle.Quint, Enum.EasingDirection.InOut)
         if t then t.Completed:Wait() end
         root.Visible = false
+        island.Position = UDim2.new(0.5, 0, 0, -60)
+        island.Visible = true
         tween(island, 0.36, {Position = UDim2.new(0.5, 0, 0, 8)}, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+        animating = false
     end
     island.Activated:Connect(restore)
     close.Activated:Connect(minimize)
 
-    local dragInput, dragStart, startPos
+    -- Dragging: work in absolute (gui-space) center coordinates so the window can move
+    -- in every direction while always keeping part of its top bar on screen.
+    local dragInput, dragStart, startCenter
     top.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragInput = input; dragStart = input.Position; startPos = root.Position
+        if (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) and not minimized then
+            local guiSize = gui.AbsoluteSize
+            local pos = root.Position
+            dragInput = input
+            dragStart = input.Position
+            startCenter = Vector2.new(pos.X.Scale * guiSize.X + pos.X.Offset, pos.Y.Scale * guiSize.Y + pos.Y.Offset)
         end
     end)
-    UserInputService.InputChanged:Connect(function(input)
-        if dragInput and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+    track(UserInputService.InputChanged:Connect(function(input)
+        if dragInput and startCenter and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
             local delta = input.Position - dragStart
-            local camera = workspace.CurrentCamera
-            if camera then
-                local vp = camera.ViewportSize
-                local x = math.clamp(startPos.X.Offset + delta.X, -root.AbsoluteSize.X * 0.42, vp.X - root.AbsoluteSize.X * 0.58)
-                local y = math.clamp(startPos.Y.Offset + delta.Y, 4, vp.Y - 80)
-                root.Position = UDim2.new(startPos.X.Scale, x, startPos.Y.Scale, y)
-            end
+            local guiSize = gui.AbsoluteSize
+            local size = root.AbsoluteSize
+            local keep = 90
+            local x = math.clamp(startCenter.X + delta.X, keep - size.X / 2, guiSize.X - keep + size.X / 2)
+            local y = math.clamp(startCenter.Y + delta.Y, size.Y / 2, guiSize.Y - 40 + size.Y / 2)
+            root.Position = UDim2.fromOffset(x, y)
         end
-    end)
-    UserInputService.InputEnded:Connect(function(input)
-        if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then dragInput = nil end
-    end)
+    end))
+    track(UserInputService.InputEnded:Connect(function(input)
+        if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = nil
+        end
+    end))
 
     -- Live client telemetry: FPS is measured from RenderStepped frame deltas.
     -- Ping is read from Roblox Stats when the client exposes Data Ping.
@@ -359,7 +511,7 @@ function FrogX:CreateWindow(options)
         if ok and type(value) == "number" then return math.max(0, value) end
         return nil
     end
-    local monitorConnection = RunService.RenderStepped:Connect(function(dt)
+    track(RunService.RenderStepped:Connect(function(dt)
         if not gui.Parent then return end
         if dt <= 0 then return end
         frameCount += 1
@@ -392,30 +544,34 @@ function FrogX:CreateWindow(options)
             end
             frameCount, updateElapsed = 0, 0
         end
-    end)
-    table.insert(self.Connections, monitorConnection)
+    end))
 
     -- Ambient motion: subtle rotating gradient on the live card, driven by RenderStepped.
     local ambient = make("UIGradient", {Color = ColorSequence.new(th.Accent, th.Accent2), Rotation = 0}, live)
     ambient.Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.88), NumberSequenceKeypoint.new(1, 1)})
     local ambientStroke = outline(live, th.Accent2, 0.35, 1.2)
+    bind(ambientStroke, "Color", "Accent2")
     local ambientClock = 0
-    local ambientConnection = RunService.RenderStepped:Connect(function(dt)
+    track(RunService.RenderStepped:Connect(function(dt)
         if not gui.Parent then return end
         ambientClock += dt
         ambient.Rotation = (ambient.Rotation + dt * 12) % 360
         ambientStroke.Transparency = 0.28 + (math.sin(ambientClock * 1.8) + 1) * 0.13
-    end)
-    table.insert(self.Connections, ambientConnection)
+    end))
 
     function win:RefreshTheme()
         local t = self.Library.Theme
         self.Theme = t
-        root.BackgroundColor3 = t.Background; top.BackgroundColor3 = t.Panel
-        sidebar.BackgroundColor3 = t.Panel; profile.BackgroundColor3 = t.Card
-        brand.TextColor3 = t.Text; sub.TextColor3 = t.Muted
-        search.BackgroundColor3 = t.Card; search.TextColor3 = t.Text; search.PlaceholderColor3 = t.Muted
-        stats.BackgroundColor3 = t.Card; live.BackgroundColor3 = t.Card; pingValue.TextColor3 = t.Accent2; pingFill.BackgroundColor3 = t.Accent2; pingTrack.BackgroundColor3 = t.Elevated
+        for _, entry in ipairs(themed) do
+            local obj = entry[1]
+            if obj.Parent then
+                cancelTween(obj)
+                obj[entry[2]] = t[entry[3]]
+            end
+        end
+        rootGradient.Color = ColorSequence.new(t.Background, t.Panel)
+        ambient.Color = ColorSequence.new(t.Accent, t.Accent2)
+        pingFill.BackgroundColor3 = t.Accent2
         for _, bar in ipairs(bars) do bar.BackgroundColor3 = t.Accent end
         for _, tab in ipairs(self.Tabs) do tab:RefreshTheme() end
     end
@@ -423,30 +579,37 @@ function FrogX:CreateWindow(options)
     function win:CreateTab(tabOptions)
         tabOptions = tabOptions or {}
         local tabName = tabOptions.Name or "Tab"
-        local navButton = button(nav, tabName, self.Library.Theme, 38)
+        local tab
+        local navButton = button(nav, tabName, self.Library.Theme, 38, function()
+            if tab and win.ActiveTab == tab then return win.Library.Theme.Accent end
+            return win.Library.Theme.Elevated
+        end)
+        navButton:SetAttribute("FullText", tabName)
         navButton.TextXAlignment = Enum.TextXAlignment.Left
         local page = make("ScrollingFrame", {
             Name = tabName, BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1),
             CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
             ScrollBarThickness = 3, ScrollBarImageColor3 = self.Library.Theme.Accent, Visible = false
         }, content)
+        bind(page, "ScrollBarImageColor3", "Accent")
         padding(page, 2); verticalList(page, 10)
-        local tab = {Window = self, Name = tabName, Nav = navButton, Page = page, Elements = {}}
+        tab = {Window = self, Name = tabName, Nav = navButton, Page = page, Elements = {}}
         function tab:RefreshTheme()
             local t = self.Window.Library.Theme
-            self.Page.ScrollBarImageColor3 = t.Accent
             for _, el in ipairs(self.Elements) do if el.RefreshTheme then el.RefreshTheme(t) end end
+            cancelTween(self.Nav)
             self.Nav.BackgroundColor3 = self == self.Window.ActiveTab and t.Accent or t.Elevated
         end
         function tab:Activate()
+            local t = self.Window.Library.Theme
+            self.Window.ActiveTab = self
             for _, other in ipairs(self.Window.Tabs) do
                 other.Page.Visible = false
-                tween(other.Nav, 0.16, {BackgroundColor3 = self.Window.Library.Theme.Elevated})
+                if other ~= self then tween(other.Nav, 0.16, {BackgroundColor3 = t.Elevated}) end
             end
             self.Page.Visible = true
             self.Page.CanvasPosition = Vector2.new(0, 0)
-            tween(self.Nav, 0.2, {BackgroundColor3 = self.Window.Library.Theme.Accent})
-            self.Window.ActiveTab = self
+            tween(self.Nav, 0.2, {BackgroundColor3 = t.Accent})
         end
         navButton.Activated:Connect(function() tab:Activate() end)
         table.insert(self.Tabs, tab)
@@ -454,316 +617,543 @@ function FrogX:CreateWindow(options)
 
         function tab:CreateSection(sectionOptions)
             sectionOptions = sectionOptions or {}
+            local owner = self
+            local library = owner.Window.Library
+            local theme = library.Theme
             local wrap = make("Frame", {
-                BackgroundColor3 = self.Window.Library.Theme.Panel, BorderSizePixel = 0,
+                BackgroundColor3 = theme.Panel, BorderSizePixel = 0,
                 Size = UDim2.new(1, -4, 0, 44), AutomaticSize = Enum.AutomaticSize.Y
             }, page)
-            round(wrap, 14); outline(wrap, self.Window.Library.Theme.Stroke, 0.38, 1); padding(wrap, 12); verticalList(wrap, 8)
-            local heading = text(wrap, sectionOptions.Name or "SECTION", 11, self.Window.Library.Theme.Gold, true)
+            round(wrap, 14); strokeOf(wrap, "Stroke", 0.38, 1); padding(wrap, 12); verticalList(wrap, 8)
+            bind(wrap, "BackgroundColor3", "Panel")
+            local heading = text(wrap, sectionOptions.Name or "SECTION", 11, theme.Gold, true)
             heading.Size = UDim2.new(1, 0, 0, 20)
+            bind(heading, "TextColor3", "Gold")
             if sectionOptions.Description then
-                local desc = text(wrap, sectionOptions.Description, 10, self.Window.Library.Theme.Muted, false)
+                local desc = text(wrap, sectionOptions.Description, 10, theme.Muted, false)
                 desc.Size = UDim2.new(1, 0, 0, 18)
+                bind(desc, "TextColor3", "Muted")
             end
-            local section = {Tab = self, Container = wrap}
-            local function register(instance, searchable, refresh)
-                local record = {Container = instance, Searchable = string.lower(searchable or ""), RefreshTheme = refresh}
-                table.insert(self.Elements, record)
+            local section = {Tab = owner, Container = wrap}
+            local function register(instance, searchable, refresh, key, apply)
+                local record = {
+                    Container = instance, Searchable = string.lower(searchable or ""),
+                    RefreshTheme = refresh, Key = key, Apply = apply
+                }
+                table.insert(owner.Elements, record)
                 return record
             end
+
             function section:CreateButton(o)
                 o = o or {}
-                local b = button(wrap, o.Name or "Button", self.Tab.Window.Library.Theme, 40)
+                local b = button(wrap, o.Name or "Button", theme, 40)
                 b.Activated:Connect(function() if o.Callback then task.spawn(o.Callback) end end)
-                register(b, (o.Name or "") .. " " .. (o.Description or ""), function(t) b.TextColor3 = t.Text; b.BackgroundColor3 = t.Elevated end)
+                register(b, (o.Name or "") .. " " .. (o.Description or ""))
                 return {Instance = b, Set = function(_, v) b.Text = tostring(v) end}
             end
+
             function section:CreateToggle(o)
-                o = o or {}; local state = o.Default == true
-                local row = make("Frame", {BackgroundColor3 = self.Tab.Window.Library.Theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 54)}, wrap)
+                o = o or {}
+                local key = o.Name or "Toggle"
+                local state = o.Default == true
+                local row = make("Frame", {BackgroundColor3 = theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 54)}, wrap)
                 round(row, 11); padding(row, 10)
-                local label = text(row, o.Name or "Toggle", 12, self.Tab.Window.Library.Theme.Text, true); label.Size = UDim2.new(1, -65, 0, 18)
-                local desc = text(row, o.Description or "", 9, self.Tab.Window.Library.Theme.Muted, false); desc.Position = UDim2.fromOffset(0, 20); desc.Size = UDim2.new(1, -65, 0, 15)
-                local track = make("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = state and self.Tab.Window.Library.Theme.Accent or self.Tab.Window.Library.Theme.Elevated, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(42, 23)}, row)
+                local label = text(row, key, 12, theme.Text, true); label.Size = UDim2.new(1, -65, 0, 18)
+                local desc = text(row, o.Description or "", 9, theme.Muted, false); desc.Position = UDim2.fromOffset(0, 20); desc.Size = UDim2.new(1, -65, 0, 15)
+                local track = make("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = state and theme.Accent or theme.Elevated, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(42, 23)}, row)
                 round(track, 20)
-                local knob = make("Frame", {BackgroundColor3 = Color3.new(1, 1, 1), Position = state and UDim2.new(1, -20, 0, 3) or UDim2.fromOffset(3, 3), Size = UDim2.fromOffset(17, 17)}, track); round(knob, 20)
+                local knob = make("Frame", {BackgroundColor3 = Color3.new(1, 1, 1), Position = state and UDim2.new(1, -20, 0, 3) or UDim2.fromOffset(3, 3), Size = UDim2.fromOffset(17, 17)}, track)
+                round(knob, 20)
+                library._config[key] = state
                 local function set(value, fire)
                     state = not not value
-                    tween(track, 0.2, {BackgroundColor3 = state and self.Tab.Window.Library.Theme.Accent or self.Tab.Window.Library.Theme.Elevated})
+                    tween(track, 0.2, {BackgroundColor3 = state and theme.Accent or theme.Elevated})
                     tween(knob, 0.2, {Position = state and UDim2.new(1, -20, 0, 3) or UDim2.fromOffset(3, 3)})
-                    self.Tab.Window.Library._config[o.Name or "Toggle"] = state
+                    library._config[key] = state
                     if fire and o.Callback then task.spawn(o.Callback, state) end
                 end
                 track.Activated:Connect(function() set(not state, true) end)
-                register(row, (o.Name or "") .. " " .. (o.Description or ""), function(t) row.BackgroundColor3 = t.Card; label.TextColor3 = t.Text; desc.TextColor3 = t.Muted end)
+                register(row, key .. " " .. (o.Description or ""), function(t)
+                    row.BackgroundColor3 = t.Card; label.TextColor3 = t.Text; desc.TextColor3 = t.Muted
+                    cancelTween(track)
+                    track.BackgroundColor3 = state and t.Accent or t.Elevated
+                end, key, function(v, fire) set(v, fire) end)
                 return {Instance = row, Get = function() return state end, Set = function(_, v) set(v, true) end}
             end
+
             function section:CreateSlider(o)
-                o = o or {}; local min = (o.Range and o.Range[1]) or 0; local max = (o.Range and o.Range[2]) or 100
-                local step = o.Increment or 1; local value = math.clamp(o.Default or min, min, max)
-                local row = make("Frame", {BackgroundColor3 = self.Tab.Window.Library.Theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 66)}, wrap)
+                o = o or {}
+                local key = o.Name or "Slider"
+                local min = (o.Range and o.Range[1]) or 0
+                local max = (o.Range and o.Range[2]) or 100
+                local step = (o.Increment and o.Increment > 0) and o.Increment or 1
+                local decimals = #(tostring(step):match("%.(%d+)") or "")
+                local function snap(v)
+                    local snapped = math.floor((v - min) / step + 0.5) * step + min
+                    snapped = math.clamp(snapped, min, max)
+                    if decimals > 0 then snapped = tonumber(string.format("%." .. decimals .. "f", snapped)) end
+                    return snapped
+                end
+                local value = snap(o.Default or min)
+                local row = make("Frame", {BackgroundColor3 = theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 66)}, wrap)
                 round(row, 11); padding(row, 10)
-                local label = text(row, o.Name or "Slider", 11, self.Tab.Window.Library.Theme.Text, true); label.Size = UDim2.new(1, -60, 0, 18)
-                local val = text(row, tostring(value), 11, self.Tab.Window.Library.Theme.Gold, true); val.Size = UDim2.fromOffset(55, 18); val.Position = UDim2.new(1, -55, 0, 0); val.TextXAlignment = Enum.TextXAlignment.Right
-                local rail = make("Frame", {BackgroundColor3 = self.Tab.Window.Library.Theme.Elevated, Position = UDim2.fromOffset(0, 40), Size = UDim2.new(1, 0, 0, 6)}, row); round(rail, 5)
-                local fill = make("Frame", {BackgroundColor3 = self.Tab.Window.Library.Theme.Accent, Size = UDim2.new((value - min) / math.max(max - min, 1), 0, 1, 0)}, rail); round(fill, 5)
+                local label = text(row, key, 11, theme.Text, true); label.Size = UDim2.new(1, -60, 0, 18)
+                local val = text(row, tostring(value), 11, theme.Gold, true); val.Size = UDim2.fromOffset(55, 18); val.Position = UDim2.new(1, -55, 0, 0); val.TextXAlignment = Enum.TextXAlignment.Right
+                local rail = make("Frame", {BackgroundColor3 = theme.Elevated, Position = UDim2.fromOffset(0, 40), Size = UDim2.new(1, 0, 0, 6)}, row)
+                round(rail, 5)
+                local fill = make("Frame", {BackgroundColor3 = theme.Accent, Size = UDim2.new((value - min) / math.max(max - min, 1), 0, 1, 0)}, rail)
+                round(fill, 5)
                 local hit = make("TextButton", {Text = "", BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 30), Size = UDim2.new(1, 0, 0, 28)}, row)
+                library._config[key] = value
                 local function set(v, fire)
-                    value = math.clamp(math.floor((v - min) / step + 0.5) * step + min, min, max)
+                    value = snap(v)
                     local alpha = (value - min) / math.max(max - min, 1)
                     tween(fill, 0.1, {Size = UDim2.new(alpha, 0, 1, 0)})
-                    val.Text = tostring(value); self.Tab.Window.Library._config[o.Name or "Slider"] = value
+                    val.Text = tostring(value)
+                    library._config[key] = value
                     if fire and o.Callback then task.spawn(o.Callback, value) end
                 end
                 local active = false
-                local function update(x) if rail.AbsoluteSize.X > 0 then set(min + (max - min) * math.clamp((x - rail.AbsolutePosition.X) / rail.AbsoluteSize.X, 0, 1), true) end end
-                hit.InputBegan:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then active = true; update(input.Position.X) end end)
-                local moveConn = UserInputService.InputChanged:Connect(function(input) if active and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then update(input.Position.X) end end)
-                local endConn = UserInputService.InputEnded:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then active = false end end)
-                register(row, o.Name or "", function(t) row.BackgroundColor3 = t.Card; label.TextColor3 = t.Text; val.TextColor3 = t.Gold; rail.BackgroundColor3 = t.Elevated; fill.BackgroundColor3 = t.Accent end)
-                return {Instance = row, Get = function() return value end, Set = function(_, v) set(v, true) end, Disconnect = function() moveConn:Disconnect(); endConn:Disconnect() end}
-            end
-            function section:CreateDropdown(o)
-                o = o or {}; local choices = o.Options or {}; local selected = o.Default or choices[1] or "Select"
-                local holder = make("Frame", {BackgroundColor3 = self.Tab.Window.Library.Theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 68), ClipsDescendants = true}, wrap)
-                round(holder, 11); padding(holder, 9)
-                local label = text(holder, o.Name or "Dropdown", 11, self.Tab.Window.Library.Theme.Text, true); label.Size = UDim2.new(1, 0, 0, 18)
-                local choose = button(holder, tostring(selected), self.Tab.Window.Library.Theme, 30); choose.Position = UDim2.fromOffset(0, 24)
-                local expanded = false
-                local function set(v, fire) selected = v; choose.Text = tostring(v); self.Tab.Window.Library._config[o.Name or "Dropdown"] = v; if fire and o.Callback then task.spawn(o.Callback, v) end end
-                choose.Activated:Connect(function()
-                    expanded = not expanded
-                    local count = math.min(#choices, 5)
-                    tween(holder, 0.22, {Size = UDim2.new(1, 0, 0, expanded and (68 + count * 29) or 68)})
-                    for _, child in ipairs(holder:GetChildren()) do if child.Name == "Choice" then child:Destroy() end end
-                    if expanded then
-                        for i, choice in ipairs(choices) do
-                            if i > 5 then break end
-                            local opt = button(holder, tostring(choice), self.Tab.Window.Library.Theme, 25)
-                            opt.Name = "Choice"; opt.Position = UDim2.fromOffset(0, 58 + (i - 1) * 29); opt.Size = UDim2.new(1, 0, 0, 25)
-                            opt.Activated:Connect(function() set(choice, true); expanded = false; tween(holder, 0.2, {Size = UDim2.new(1, 0, 0, 68)}) end)
-                        end
+                local function update(x)
+                    if rail.AbsoluteSize.X > 0 then
+                        set(min + (max - min) * math.clamp((x - rail.AbsolutePosition.X) / rail.AbsoluteSize.X, 0, 1), true)
+                    end
+                end
+                hit.InputBegan:Connect(function(input)
+                    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                        active = true; update(input.Position.X)
                     end
                 end)
-                register(holder, o.Name or "", function(t) holder.BackgroundColor3 = t.Card; label.TextColor3 = t.Text end)
-                return {Instance = holder, Get = function() return selected end, Set = function(_, v) set(v, true) end}
+                local moveConn = track(UserInputService.InputChanged:Connect(function(input)
+                    if active and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+                        update(input.Position.X)
+                    end
+                end))
+                local endConn = track(UserInputService.InputEnded:Connect(function(input)
+                    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                        active = false
+                    end
+                end))
+                register(row, key, function(t)
+                    row.BackgroundColor3 = t.Card; label.TextColor3 = t.Text; val.TextColor3 = t.Gold
+                    rail.BackgroundColor3 = t.Elevated; fill.BackgroundColor3 = t.Accent
+                end, key, function(v, fire)
+                    local numeric = tonumber(v)
+                    if numeric then set(numeric, fire) end
+                end)
+                return {
+                    Instance = row, Get = function() return value end, Set = function(_, v) set(v, true) end,
+                    Disconnect = function() moveConn:Disconnect(); endConn:Disconnect() end
+                }
             end
-            function section:CreateInput(o)
-                o = o or {}; local holder = make("Frame", {BackgroundColor3 = self.Tab.Window.Library.Theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 66)}, wrap)
+
+            function section:CreateDropdown(o)
+                o = o or {}
+                local key = o.Name or "Dropdown"
+                local choices = o.Options or {}
+                local selected = o.Default or choices[1] or "Select"
+                local holder = make("Frame", {BackgroundColor3 = theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 68), ClipsDescendants = true}, wrap)
                 round(holder, 11); padding(holder, 9)
-                local label = text(holder, o.Name or "Input", 11, self.Tab.Window.Library.Theme.Text, true); label.Size = UDim2.new(1, 0, 0, 18)
-                local box = make("TextBox", {Text = o.Default or "", PlaceholderText = o.Placeholder or "Enter value...", ClearTextOnFocus = false, Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = self.Tab.Window.Library.Theme.Text, PlaceholderColor3 = self.Tab.Window.Library.Theme.Muted, BackgroundColor3 = self.Tab.Window.Library.Theme.Elevated, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 24), Size = UDim2.new(1, 0, 0, 30)}, holder)
+                local label = text(holder, key, 11, theme.Text, true); label.Size = UDim2.new(1, 0, 0, 18)
+                local choose = button(holder, tostring(selected), theme, 30); choose.Position = UDim2.fromOffset(0, 24)
+                local expanded = false
+                library._config[key] = selected
+                local function set(v, fire)
+                    selected = v; choose.Text = tostring(v)
+                    library._config[key] = v
+                    if fire and o.Callback then task.spawn(o.Callback, v) end
+                end
+                local function collapse()
+                    expanded = false
+                    tween(holder, 0.2, {Size = UDim2.new(1, 0, 0, 68)})
+                    task.delay(0.24, function()
+                        if not expanded then
+                            local old = holder:FindFirstChild("Choice")
+                            if old then old:Destroy() end
+                        end
+                    end)
+                end
+                local function expand()
+                    expanded = true
+                    local old = holder:FindFirstChild("Choice")
+                    if old then old:Destroy() end
+                    local count = math.min(#choices, 5)
+                    tween(holder, 0.22, {Size = UDim2.new(1, 0, 0, 68 + count * 29)})
+                    local list = make("ScrollingFrame", {
+                        Name = "Choice", BackgroundTransparency = 1, BorderSizePixel = 0,
+                        Position = UDim2.fromOffset(0, 58), Size = UDim2.new(1, 0, 0, math.max(count * 29 - 4, 0)),
+                        CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+                        ScrollBarThickness = 2, ScrollBarImageColor3 = theme.Accent
+                    }, holder)
+                    verticalList(list, 4)
+                    for i, choice in ipairs(choices) do
+                        local opt = button(list, tostring(choice), theme, 25)
+                        opt.LayoutOrder = i
+                        opt.Size = UDim2.new(1, -6, 0, 25)
+                        opt.Activated:Connect(function() set(choice, true); collapse() end)
+                    end
+                end
+                choose.Activated:Connect(function()
+                    if expanded then collapse() else expand() end
+                end)
+                register(holder, key, function(t) holder.BackgroundColor3 = t.Card; label.TextColor3 = t.Text end,
+                    key, function(v, fire) set(v, fire) end)
+                return {
+                    Instance = holder, Get = function() return selected end, Set = function(_, v) set(v, true) end,
+                    SetOptions = function(_, newOptions)
+                        choices = newOptions or {}
+                        if expanded then collapse() end
+                    end
+                }
+            end
+
+            function section:CreateInput(o)
+                o = o or {}
+                local key = o.Name or "Input"
+                local holder = make("Frame", {BackgroundColor3 = theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 66)}, wrap)
+                round(holder, 11); padding(holder, 9)
+                local label = text(holder, key, 11, theme.Text, true); label.Size = UDim2.new(1, 0, 0, 18)
+                local box = make("TextBox", {
+                    Text = tostring(o.Default or ""), PlaceholderText = o.Placeholder or "Enter value...", ClearTextOnFocus = false,
+                    Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = theme.Text, PlaceholderColor3 = theme.Muted,
+                    BackgroundColor3 = theme.Elevated, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 24),
+                    Size = UDim2.new(1, 0, 0, 30), TextXAlignment = Enum.TextXAlignment.Left
+                }, holder)
                 round(box, 8); padding(box, 8)
-                box.FocusLost:Connect(function(enter) self.Tab.Window.Library._config[o.Name or "Input"] = box.Text; if o.Callback then task.spawn(o.Callback, box.Text, enter) end end)
-                register(holder, o.Name or "", function(t) holder.BackgroundColor3 = t.Card; label.TextColor3 = t.Text; box.BackgroundColor3 = t.Elevated; box.TextColor3 = t.Text; box.PlaceholderColor3 = t.Muted end)
+                library._config[key] = box.Text
+                box.FocusLost:Connect(function(enter)
+                    library._config[key] = box.Text
+                    if o.Callback then task.spawn(o.Callback, box.Text, enter) end
+                end)
+                register(holder, key, function(t)
+                    holder.BackgroundColor3 = t.Card; label.TextColor3 = t.Text
+                    box.BackgroundColor3 = t.Elevated; box.TextColor3 = t.Text; box.PlaceholderColor3 = t.Muted
+                end, key, function(v, fire)
+                    box.Text = tostring(v); library._config[key] = box.Text
+                    if fire and o.Callback then task.spawn(o.Callback, box.Text, false) end
+                end)
                 return {Instance = holder, Get = function() return box.Text end, Set = function(_, v) box.Text = tostring(v) end}
             end
+
             function section:CreateKeybind(o)
-                o = o or {}; local key = o.Default or Enum.KeyCode.RightShift; local listening = false
-                local row = make("Frame", {BackgroundColor3 = self.Tab.Window.Library.Theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 44)}, wrap)
+                o = o or {}
+                local configKey = o.Name or "Keybind"
+                local key = o.Default or Enum.KeyCode.RightShift
+                local listening = false
+                local row = make("Frame", {BackgroundColor3 = theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 44)}, wrap)
                 round(row, 11); padding(row, 8)
-                local label = text(row, o.Name or "Keybind", 11, self.Tab.Window.Library.Theme.Text, true); label.Size = UDim2.new(1, -110, 1, 0)
-                local bind = button(row, key.Name, self.Tab.Window.Library.Theme, 28); bind.AnchorPoint = Vector2.new(1, 0.5); bind.Position = UDim2.new(1, 0, 0.5, 0); bind.Size = UDim2.fromOffset(94, 28)
+                local label = text(row, configKey, 11, theme.Text, true); label.Size = UDim2.new(1, -110, 1, 0)
+                local bind = button(row, key.Name, theme, 28)
+                bind.AnchorPoint = Vector2.new(1, 0.5); bind.Position = UDim2.new(1, 0, 0.5, 0); bind.Size = UDim2.fromOffset(94, 28)
+                library._config[configKey] = key.Name
                 bind.Activated:Connect(function() listening = true; bind.Text = "Press key" end)
-                local conn = UserInputService.InputBegan:Connect(function(input, processed)
-                    if listening and input.UserInputType == Enum.UserInputType.Keyboard then key = input.KeyCode; listening = false; bind.Text = key.Name
-                    elseif not processed and not listening and input.KeyCode == key and o.Callback then task.spawn(o.Callback, key) end
-                end)
-                register(row, o.Name or "", function(t) row.BackgroundColor3 = t.Card; label.TextColor3 = t.Text end)
-                return {Instance = row, Get = function() return key end, Set = function(_, v) key = v; bind.Text = v.Name end, Disconnect = function() conn:Disconnect() end}
+                local conn = track(UserInputService.InputBegan:Connect(function(input, processed)
+                    if listening and input.UserInputType == Enum.UserInputType.Keyboard then
+                        if input.KeyCode ~= Enum.KeyCode.Escape then key = input.KeyCode end
+                        listening = false
+                        bind.Text = key.Name
+                        library._config[configKey] = key.Name
+                    elseif not processed and not listening and input.KeyCode == key and o.Callback then
+                        task.spawn(o.Callback, key)
+                    end
+                end))
+                register(row, configKey, function(t) row.BackgroundColor3 = t.Card; label.TextColor3 = t.Text end,
+                    configKey, function(v)
+                        local ok, keyCode = pcall(function() return Enum.KeyCode[v] end)
+                        if ok and keyCode then
+                            key = keyCode; bind.Text = keyCode.Name; library._config[configKey] = keyCode.Name
+                        end
+                    end)
+                return {
+                    Instance = row, Get = function() return key end,
+                    Set = function(_, v) key = v; bind.Text = v.Name; library._config[configKey] = v.Name end,
+                    Disconnect = function() conn:Disconnect() end
+                }
             end
+
             function section:CreateColorPicker(o)
-                o = o or {}; local palette = o.Colors or {Color3.fromRGB(164,73,255), Color3.fromRGB(80,160,255), Color3.fromRGB(54,225,168), Color3.fromRGB(255,203,112), Color3.fromRGB(255,91,120), Color3.fromRGB(245,241,255)}
+                o = o or {}
+                local key = o.Name or "Color"
+                local palette = o.Colors or {
+                    Color3.fromRGB(164, 73, 255), Color3.fromRGB(80, 160, 255), Color3.fromRGB(54, 225, 168),
+                    Color3.fromRGB(255, 203, 112), Color3.fromRGB(255, 91, 120), Color3.fromRGB(245, 241, 255)
+                }
                 local selected = o.Default or palette[1]
-                local holder = make("Frame", {BackgroundColor3 = self.Tab.Window.Library.Theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 52)}, wrap)
+                local holder = make("Frame", {BackgroundColor3 = theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 52)}, wrap)
                 round(holder, 11); padding(holder, 9)
-                local label = text(holder, o.Name or "Accent Color", 11, self.Tab.Window.Library.Theme.Text, true)
+                local label = text(holder, o.Name or "Accent Color", 11, theme.Text, true)
                 local swatch = make("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = selected, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(44, 28)}, holder)
                 round(swatch, 8)
+                library._config[key] = selected:ToHex()
                 local paletteFrame
+                local function closePalette()
+                    if paletteFrame then paletteFrame:Destroy(); paletteFrame = nil end
+                    holder.ZIndex = 1
+                end
+                local function pick(color, fire)
+                    selected = color; swatch.BackgroundColor3 = color
+                    library._config[key] = color:ToHex()
+                    if fire and o.Callback then task.spawn(o.Callback, color) end
+                end
                 swatch.Activated:Connect(function()
-                    if paletteFrame then paletteFrame:Destroy(); paletteFrame = nil; return end
-                    paletteFrame = make("Frame", {BackgroundColor3 = self.Tab.Window.Library.Theme.Elevated, Position = UDim2.new(1, -190, 1, 5), Size = UDim2.fromOffset(184, 38), ZIndex = 20}, holder)
+                    if paletteFrame then closePalette(); return end
+                    -- Raise the whole row above its siblings so the palette is not covered.
+                    holder.ZIndex = 10
+                    local inner = #palette * 26 + math.max(#palette - 1, 0) * 5
+                    paletteFrame = make("Frame", {
+                        BackgroundColor3 = theme.Elevated, Position = UDim2.new(1, -(inner + 16), 1, 5),
+                        Size = UDim2.fromOffset(inner + 10, 38), ZIndex = 20
+                    }, holder)
                     round(paletteFrame, 9); padding(paletteFrame, 5)
-                    local layout = make("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5)}, paletteFrame)
-                    for _, color in ipairs(palette) do
-                        local chip = make("TextButton", {Text = "", BackgroundColor3 = color, Size = UDim2.fromOffset(26, 26), ZIndex = 21}, paletteFrame); round(chip, 7)
-                        chip.Activated:Connect(function() selected = color; swatch.BackgroundColor3 = color; self.Tab.Window.Library._config[o.Name or "Color"] = color:ToHex(); if o.Callback then task.spawn(o.Callback, color) end; paletteFrame:Destroy(); paletteFrame = nil end)
+                    make("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 5)}, paletteFrame)
+                    for i, color in ipairs(palette) do
+                        local chip = make("TextButton", {Text = "", BackgroundColor3 = color, Size = UDim2.fromOffset(26, 26), ZIndex = 21, LayoutOrder = i}, paletteFrame)
+                        round(chip, 7)
+                        chip.Activated:Connect(function() pick(color, true); closePalette() end)
                     end
                 end)
-                register(holder, o.Name or "", function(t) holder.BackgroundColor3 = t.Card; label.TextColor3 = t.Text end)
-                return {Instance = holder, Get = function() return selected end, Set = function(_, v) selected = v; swatch.BackgroundColor3 = v; if o.Callback then task.spawn(o.Callback, v) end end}
+                register(holder, key, function(t) holder.BackgroundColor3 = t.Card; label.TextColor3 = t.Text end,
+                    key, function(v, fire)
+                        if typeof(v) == "string" then
+                            local ok, color = pcall(function() return Color3.fromHex(v) end)
+                            if ok and color then pick(color, fire) end
+                        elseif typeof(v) == "Color3" then
+                            pick(v, fire)
+                        end
+                    end)
+                return {Instance = holder, Get = function() return selected end, Set = function(_, v) pick(v, true) end}
             end
+
             function section:CreateLabel(value)
-                local lbl = text(wrap, value, 11, self.Tab.Window.Library.Theme.Muted, false); lbl.Size = UDim2.new(1, 0, 0, 24)
+                local lbl = text(wrap, value, 11, theme.Muted, false); lbl.Size = UDim2.new(1, 0, 0, 24)
                 register(lbl, tostring(value), function(t) lbl.TextColor3 = t.Muted end)
                 return {Instance = lbl, Set = function(_, v) lbl.Text = tostring(v) end}
             end
+
             function section:CreateParagraph(o)
-                o = o or {}; local frame = make("Frame", {BackgroundColor3 = self.Tab.Window.Library.Theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 66), AutomaticSize = Enum.AutomaticSize.Y}, wrap)
+                o = o or {}
+                local frame = make("Frame", {BackgroundColor3 = theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 66), AutomaticSize = Enum.AutomaticSize.Y}, wrap)
                 round(frame, 11); padding(frame, 10); verticalList(frame, 3)
-                local h = text(frame, o.Title or "Information", 11, self.Tab.Window.Library.Theme.Text, true); h.Size = UDim2.new(1, 0, 0, 18)
-                local body = text(frame, o.Content or "", 10, self.Tab.Window.Library.Theme.Muted, false); body.Size = UDim2.new(1, 0, 0, 0); body.AutomaticSize = Enum.AutomaticSize.Y; body.TextWrapped = true; body.TextYAlignment = Enum.TextYAlignment.Top
-                register(frame, (o.Title or "") .. " " .. (o.Content or ""), function(t) frame.BackgroundColor3 = t.Card; h.TextColor3 = t.Text; body.TextColor3 = t.Muted end)
+                local h = text(frame, o.Title or "Information", 11, theme.Text, true); h.Size = UDim2.new(1, 0, 0, 18)
+                local body = text(frame, o.Content or "", 10, theme.Muted, false)
+                body.Size = UDim2.new(1, 0, 0, 0); body.AutomaticSize = Enum.AutomaticSize.Y
+                body.TextWrapped = true; body.TextYAlignment = Enum.TextYAlignment.Top
+                register(frame, (o.Title or "") .. " " .. (o.Content or ""), function(t)
+                    frame.BackgroundColor3 = t.Card; h.TextColor3 = t.Text; body.TextColor3 = t.Muted
+                end)
                 return {Instance = frame, Set = function(_, v) body.Text = tostring(v) end}
             end
+
             return section
         end
 
-        local function searchElements(query)
-            query = string.lower(query or "")
-            for _, tab in ipairs(win.Tabs) do
-                for _, element in ipairs(tab.Elements) do
-                    if element.Searchable then element.Container.Visible = query == "" or string.find(element.Searchable, query, 1, true) ~= nil end
-                end
-            end
-        end
-        search:GetPropertyChangedSignal("Text"):Connect(function() searchElements(search.Text) end)
-        UserInputService.InputBegan:Connect(function(input, processed)
-            if processed then return end
-            if input.KeyCode == Enum.KeyCode.K and (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)) then search:CaptureFocus() end
-            if input.KeyCode == Enum.KeyCode.Escape and search:IsFocused() then search:ReleaseFocus(); search.Text = "" end
-            if input.KeyCode == Enum.KeyCode.RightShift then if minimized then restore() else minimize() end end
-        end)
-
-        function win:GetPerformance()
-            local fps = tonumber(string.match(fpsText.Text, "%d+")) or 0
-            local ping = lastPing
-            return {FPS = fps, Ping = ping, FrameTime = fps > 0 and (1000 / fps) or nil}
-        end
-        function win:SetMonitorVisible(visible)
-            right.Visible = visible and not compact
-            return right.Visible
-        end
-        function win:CreateDashboard()
-            local tab = self:CreateTab({Name = "Dashboard"})
-            local hero = make("Frame", {BackgroundColor3 = self.Library.Theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, -4, 0, 174)}, tab.Page)
-            round(hero, 16); outline(hero, self.Library.Theme.Stroke, 0.25, 1)
-            local eyebrow = text(hero, "PRISM UI KIT  /  LIVE EDITION", 9, self.Library.Theme.Gold, true); eyebrow.Position = UDim2.fromOffset(20, 18)
-            local headline = text(hero, "A NEW DIMENSION OF UI", 23, self.Library.Theme.Text, true); headline.Position = UDim2.fromOffset(20, 47); headline.Size = UDim2.new(1, -180, 0, 34)
-            local description = text(hero, "Interactive components, live performance and smooth motion.", 10, self.Library.Theme.Muted, false); description.Position = UDim2.fromOffset(21, 86); description.Size = UDim2.new(1, -190, 0, 22)
-            local explore = button(hero, "EXPLORE COMPONENTS", self.Library.Theme, 36); explore.Position = UDim2.fromOffset(20, 120); explore.Size = UDim2.fromOffset(180, 36)
-            local crystal = make("Frame", {BackgroundColor3 = self.Library.Theme.Elevated, BackgroundTransparency = 0.08, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -48, 0.5, 0), Size = UDim2.fromOffset(104, 104)}, hero)
-            round(crystal, 52); outline(crystal, self.Library.Theme.Accent2, 0.2, 2)
-            local diamond = make("Frame", {BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(34, 34), Rotation = 45}, crystal)
-            outline(diamond, self.Library.Theme.Accent2, 0, 4)
-            local rotateConnection = RunService.RenderStepped:Connect(function(dt) if diamond.Parent then diamond.Rotation = (diamond.Rotation + dt * 32) % 360 end end)
-            table.insert(self.Library.Connections, rotateConnection)
-            explore.Activated:Connect(function() if self.Tabs[2] then self.Tabs[2]:Activate() end end)
-            local featureTitle = text(tab.Page, "FEATURE COLLECTION", 10, self.Library.Theme.Text, true); featureTitle.Size = UDim2.new(1, 0, 0, 20)
-            local featureGrid = make("Frame", {BackgroundTransparency = 1, Size = UDim2.new(1, -4, 0, 164)}, tab.Page)
-            local grid = make("UIGridLayout", {CellSize = UDim2.new(1/3, -8, 0, 76), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder}, featureGrid)
-            win._dashboardRefs = {Grid = grid, Crystal = crystal, Headline = headline, Description = description, Explore = explore}
-            local features = {
-                {"01", "Component Studio", "Build modular controls"}, {"02", "Command Search", "Find any action instantly"},
-                {"03", "Theme Engine", "Tune the interface mood"}, {"04", "Widget Dock", "Keep tools in reach"},
-                {"05", "Config System", "Export and restore settings"}, {"06", "Live Monitor", "See runtime indicators"}
-            }
-            for i, item in ipairs(features) do
-                local card = make("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = self.Library.Theme.Card, BorderSizePixel = 0, LayoutOrder = i}, featureGrid)
-                round(card, 13); outline(card, self.Library.Theme.Stroke, 0.3, 1)
-                local number = text(card, item[1], 14, self.Library.Theme.Accent2, true); number.Position = UDim2.fromOffset(12, 8); number.Size = UDim2.fromOffset(35, 22)
-                local titleLabel = text(card, item[2], 11, self.Library.Theme.Text, true); titleLabel.Position = UDim2.fromOffset(12, 32); titleLabel.Size = UDim2.new(1, -20, 0, 18)
-                local descLabel = text(card, item[3], 8, self.Library.Theme.Muted, false); descLabel.Position = UDim2.fromOffset(12, 51); descLabel.Size = UDim2.new(1, -20, 0, 14)
-                card.Activated:Connect(function()
-                    if i == 1 then
-                        if self.Tabs[2] then self.Tabs[2]:Activate() else self.Library:Notify({Title = "Component Studio", Content = "Create a tab and add components with CreateSection()."}) end
-                    elseif i == 2 then search:CaptureFocus()
-                    elseif i == 3 then self.Library:SetTheme(self.Library.ThemeName == "Prism" and "Midnight" or "Prism"); self.Library:Notify({Title = "Theme Engine", Content = "Theme changed to " .. self.Library.ThemeName})
-                    elseif i == 4 then win:SetMonitorVisible(not right.Visible); self.Library:Notify({Title = "Widget Dock", Content = right.Visible and "Performance dock shown." or "Performance dock hidden."})
-                    elseif i == 5 then self.Library:Notify({Title = "Config Export", Content = self.Library:GetConfig()})
-                    elseif i == 6 then
-                        local metrics = win:GetPerformance()
-                        self.Library:Notify({Title = "Live Monitor", Content = string.format("FPS: %d | Ping: %s", metrics.FPS, metrics.Ping and (tostring(math.floor(metrics.Ping + 0.5)) .. " ms") or "N/A")})
-                    end
-                end)
-                card.MouseEnter:Connect(function() tween(card, 0.16, {BackgroundColor3 = self.Library.Theme.Elevated}) end)
-                card.MouseLeave:Connect(function() tween(card, 0.2, {BackgroundColor3 = self.Library.Theme.Card}) end)
-            end
-            local dock = make("Frame", {BackgroundColor3 = self.Library.Theme.Panel, BorderSizePixel = 0, Size = UDim2.new(1, -4, 0, 58)}, tab.Page)
-            round(dock, 13); outline(dock, self.Library.Theme.Stroke, 0.35, 1); padding(dock, 10)
-            local dockLayout = make("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8), VerticalAlignment = Enum.VerticalAlignment.Center}, dock)
-            local save = button(dock, "EXPORT CONFIG", self.Library.Theme, 34); save.Size = UDim2.fromOffset(130, 34)
-            save.Activated:Connect(function() self.Library:Notify({Title = "Config Export", Content = self.Library:GetConfig()}) end)
-            local theme = button(dock, "THEME ENGINE", self.Library.Theme, 34); theme.Size = UDim2.fromOffset(130, 34)
-            theme.Activated:Connect(function() self.Library:SetTheme(self.Library.ThemeName == "Prism" and "Obsidian" or "Prism") end)
-            local help = button(dock, "QUICK HELP", self.Library.Theme, 34); help.Size = UDim2.fromOffset(110, 34)
-            help.Activated:Connect(function() self.Library:Notify({Title = "FrogX PRISM", Content = "Use the sidebar to navigate. Press Ctrl+K to search and RightShift to minimize."}) end)
-            return tab
-        end
-
-        function win:Popup(popupOptions)
-            popupOptions = popupOptions or {}
-            local overlay = make("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = Color3.new(0,0,0), BackgroundTransparency = 0.35, Size = UDim2.fromScale(1,1), ZIndex = 40}, gui)
-            local card = make("Frame", {BackgroundColor3 = self.Library.Theme.Panel, AnchorPoint = Vector2.new(0.5,0.5), Position = UDim2.fromScale(0.5,0.5), Size = UDim2.fromOffset(340,190), ZIndex = 41}, overlay)
-            round(card, 15); outline(card, self.Library.Theme.Accent, 0.1, 1.5); padding(card, 16)
-            local heading = text(card, popupOptions.Title or "Confirm Action", 15, self.Library.Theme.Text, true); heading.ZIndex = 42; heading.Size = UDim2.new(1,0,0,24)
-            local body = text(card, popupOptions.Content or "Are you sure?", 11, self.Library.Theme.Muted, false); body.ZIndex = 42; body.Position = UDim2.fromOffset(0,32); body.Size = UDim2.new(1,0,0,62); body.TextWrapped = true; body.TextYAlignment = Enum.TextYAlignment.Top
-            local yes = button(card, popupOptions.ConfirmText or "Confirm", self.Library.Theme, 34); yes.ZIndex = 42; yes.Position = UDim2.new(0,0,1,-40); yes.Size = UDim2.new(0.48,0,0,34)
-            local no = button(card, popupOptions.CancelText or "Cancel", self.Library.Theme, 34); no.ZIndex = 42; no.Position = UDim2.new(0.52,0,1,-40); no.Size = UDim2.new(0.48,0,0,34)
-            yes.Activated:Connect(function() if popupOptions.Callback then task.spawn(popupOptions.Callback) end; overlay:Destroy() end)
-            no.Activated:Connect(function() overlay:Destroy() end)
-            return overlay
-        end
-        function win:Destroy() if gui then gui:Destroy() end end
-
-        -- Responsive columns: keep the center panel usable on narrow viewports.
-        local function responsive()
-            local camera = workspace.CurrentCamera
-            if not camera then return end
-            local viewport = camera.ViewportSize
-            local narrow = viewport.X < 850
-            local ultraNarrow = viewport.X < 520
-            right.Visible = not narrow
-            search.Visible = not narrow
-            brand.Size = UDim2.fromOffset(narrow and 150 or 220, 24)
-            sub.Visible = not narrow
-            vip.Size = UDim2.fromOffset(narrow and 64 or 76, 36)
-            vip.Position = UDim2.new(1, -48, 0, 13)
-            sidebar.Size = UDim2.new(0, narrow and (ultraNarrow and 48 or 58) or 178, 1, -62)
-            profile.Visible = not narrow
-            navTitle.Visible = not narrow
-            nav.Position = UDim2.fromOffset(0, narrow and 8 or 112)
-            nav.Size = UDim2.new(1, 0, 1, narrow and -66 or -166)
-            for _, navItem in ipairs(nav:GetChildren()) do
-                if navItem:IsA("TextButton") then
-                    navItem.TextXAlignment = narrow and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left
-                    if narrow then navItem.Text = string.sub(navItem.Text, 1, 1) end
-                end
-            end
-            local sidebarWidth = narrow and (ultraNarrow and 48 or 58) or 178
-            content.Position = UDim2.fromOffset(sidebarWidth + 12, 72)
-            content.Size = UDim2.new(1, -(sidebarWidth + 24), 1, -84)
-            if win._dashboardRefs then
-                local refs = win._dashboardRefs
-                refs.Grid.CellSize = ultraNarrow and UDim2.new(1, -4, 0, 66) or (narrow and UDim2.new(0.5, -6, 0, 76) or UDim2.new(1/3, -8, 0, 76))
-                if ultraNarrow then
-                    refs.Grid.CellPadding = UDim2.fromOffset(6, 6)
-                    refs.Grid.Parent.Size = UDim2.new(1, -4, 0, 426)
-                else
-                    refs.Grid.CellPadding = UDim2.fromOffset(8, 8)
-                    refs.Grid.Parent.Size = UDim2.new(1, -4, 0, 164)
-                end
-                refs.Crystal.Visible = not narrow
-                refs.Headline.TextSize = narrow and 16 or 23
-                refs.Headline.Size = UDim2.new(1, narrow and -36 or -180, 0, 34)
-                refs.Description.Size = UDim2.new(1, narrow and -36 or -190, 0, 22)
-                refs.Explore.Size = UDim2.fromOffset(narrow and 150 or 180, 36)
-            end
-        end
-        responsive()
-        if workspace.CurrentCamera then
-            local conn = workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(responsive)
-            table.insert(self.Connections, conn)
-        end
-        return win
+        -- Re-apply responsive layout so new tabs get the correct (short/long) label.
+        if win._relayout then win._relayout() end
+        return tab
     end
 
+    local function searchElements(query)
+        query = string.lower(query or "")
+        for _, tab in ipairs(win.Tabs) do
+            for _, element in ipairs(tab.Elements) do
+                if element.Searchable then
+                    element.Container.Visible = query == "" or string.find(element.Searchable, query, 1, true) ~= nil
+                end
+            end
+        end
+    end
+    search:GetPropertyChangedSignal("Text"):Connect(function() searchElements(search.Text) end)
+    track(UserInputService.InputBegan:Connect(function(input, processed)
+        -- Escape must be handled before the `processed` check: a focused TextBox marks it processed.
+        if input.KeyCode == Enum.KeyCode.Escape and search:IsFocused() then
+            search:ReleaseFocus(); search.Text = ""
+            return
+        end
+        if processed then return end
+        if input.KeyCode == Enum.KeyCode.K and (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)) then
+            local previous = search.Text
+            search:CaptureFocus()
+            -- Capturing focus on a key press can type that key ("k") into the box; undo that.
+            task.spawn(function()
+                RunService.Heartbeat:Wait()
+                if search.Text ~= previous then search.Text = previous end
+            end)
+        end
+        if input.KeyCode == Enum.KeyCode.RightShift then
+            if minimized then restore() else minimize() end
+        end
+    end))
+
+    function win:GetPerformance()
+        local fps = tonumber(string.match(fpsText.Text, "%d+")) or 0
+        local ping = lastPing
+        return {FPS = fps, Ping = ping, FrameTime = fps > 0 and (1000 / fps) or nil}
+    end
+    function win:SetMonitorVisible(visible)
+        self._monitorWanted = visible and true or false
+        right.Visible = self._monitorWanted and not compact
+        return self._monitorWanted
+    end
+    function win:CreateDashboard()
+        local theme = self.Library.Theme
+        local tab = self:CreateTab({Name = "Dashboard"})
+        local hero = make("Frame", {BackgroundColor3 = theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, -4, 0, 174)}, tab.Page)
+        round(hero, 16); strokeOf(hero, "Stroke", 0.25, 1); bind(hero, "BackgroundColor3", "Card")
+        local eyebrow = text(hero, "PRISM UI KIT  /  LIVE EDITION", 9, theme.Gold, true); eyebrow.Position = UDim2.fromOffset(20, 18)
+        bind(eyebrow, "TextColor3", "Gold")
+        local headline = text(hero, "A NEW DIMENSION OF UI", 23, theme.Text, true); headline.Position = UDim2.fromOffset(20, 47); headline.Size = UDim2.new(1, -180, 0, 34)
+        bind(headline, "TextColor3", "Text")
+        local description = text(hero, "Interactive components, live performance and smooth motion.", 10, theme.Muted, false); description.Position = UDim2.fromOffset(21, 86); description.Size = UDim2.new(1, -190, 0, 22)
+        bind(description, "TextColor3", "Muted")
+        local explore = button(hero, "EXPLORE COMPONENTS", theme, 36); explore.Position = UDim2.fromOffset(20, 120); explore.Size = UDim2.fromOffset(180, 36)
+        local crystal = make("Frame", {BackgroundColor3 = theme.Elevated, BackgroundTransparency = 0.08, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -48, 0.5, 0), Size = UDim2.fromOffset(104, 104)}, hero)
+        round(crystal, 52); strokeOf(crystal, "Accent2", 0.2, 2); bind(crystal, "BackgroundColor3", "Elevated")
+        local diamond = make("Frame", {BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(34, 34), Rotation = 45}, crystal)
+        strokeOf(diamond, "Accent2", 0, 4)
+        track(RunService.RenderStepped:Connect(function(dt)
+            if diamond.Parent then diamond.Rotation = (diamond.Rotation + dt * 32) % 360 end
+        end))
+        explore.Activated:Connect(function() if self.Tabs[2] then self.Tabs[2]:Activate() end end)
+        local featureTitle = text(tab.Page, "FEATURE COLLECTION", 10, theme.Text, true); featureTitle.Size = UDim2.new(1, 0, 0, 20)
+        bind(featureTitle, "TextColor3", "Text")
+        local featureGrid = make("Frame", {BackgroundTransparency = 1, Size = UDim2.new(1, -4, 0, 164)}, tab.Page)
+        local grid = make("UIGridLayout", {CellSize = UDim2.new(1 / 3, -8, 0, 76), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder}, featureGrid)
+        self._dashboardRefs = {Grid = grid, Crystal = crystal, Headline = headline, Description = description, Explore = explore}
+        local features = {
+            {"01", "Component Studio", "Build modular controls"}, {"02", "Command Search", "Find any action instantly"},
+            {"03", "Theme Engine", "Tune the interface mood"}, {"04", "Widget Dock", "Keep tools in reach"},
+            {"05", "Config System", "Export and restore settings"}, {"06", "Live Monitor", "See runtime indicators"}
+        }
+        for i, item in ipairs(features) do
+            local card = make("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = theme.Card, BorderSizePixel = 0, LayoutOrder = i}, featureGrid)
+            round(card, 13); strokeOf(card, "Stroke", 0.3, 1); bind(card, "BackgroundColor3", "Card")
+            local number = text(card, item[1], 14, theme.Accent2, true); number.Position = UDim2.fromOffset(12, 8); number.Size = UDim2.fromOffset(35, 22)
+            bind(number, "TextColor3", "Accent2")
+            local titleLabel = text(card, item[2], 11, theme.Text, true); titleLabel.Position = UDim2.fromOffset(12, 32); titleLabel.Size = UDim2.new(1, -20, 0, 18)
+            bind(titleLabel, "TextColor3", "Text")
+            local descLabel = text(card, item[3], 8, theme.Muted, false); descLabel.Position = UDim2.fromOffset(12, 51); descLabel.Size = UDim2.new(1, -20, 0, 14)
+            bind(descLabel, "TextColor3", "Muted")
+            card.Activated:Connect(function()
+                if i == 1 then
+                    if self.Tabs[2] then self.Tabs[2]:Activate() else self.Library:Notify({Title = "Component Studio", Content = "Create a tab and add components with CreateSection()."}) end
+                elseif i == 2 then
+                    search:CaptureFocus()
+                elseif i == 3 then
+                    local name = self.Library:CycleTheme()
+                    self.Library:Notify({Title = "Theme Engine", Content = "Theme changed to " .. name})
+                elseif i == 4 then
+                    local wanted = self:SetMonitorVisible(not self._monitorWanted)
+                    self.Library:Notify({Title = "Widget Dock", Content = wanted and "Performance dock shown." or "Performance dock hidden."})
+                elseif i == 5 then
+                    self.Library:Notify({Title = "Config Export", Content = self.Library:GetConfig()})
+                elseif i == 6 then
+                    local metrics = self:GetPerformance()
+                    self.Library:Notify({Title = "Live Monitor", Content = string.format("FPS: %d | Ping: %s", metrics.FPS, metrics.Ping and (tostring(math.floor(metrics.Ping + 0.5)) .. " ms") or "N/A")})
+                end
+            end)
+            card.MouseEnter:Connect(function() tween(card, 0.16, {BackgroundColor3 = theme.Elevated}) end)
+            card.MouseLeave:Connect(function() tween(card, 0.2, {BackgroundColor3 = theme.Card}) end)
+        end
+        local dock = make("Frame", {BackgroundColor3 = theme.Panel, BorderSizePixel = 0, Size = UDim2.new(1, -4, 0, 58)}, tab.Page)
+        round(dock, 13); strokeOf(dock, "Stroke", 0.35, 1); padding(dock, 10); bind(dock, "BackgroundColor3", "Panel")
+        make("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8), VerticalAlignment = Enum.VerticalAlignment.Center}, dock)
+        local save = button(dock, "EXPORT CONFIG", theme, 34); save.Size = UDim2.fromOffset(130, 34); save.LayoutOrder = 1
+        save.Activated:Connect(function() self.Library:Notify({Title = "Config Export", Content = self.Library:GetConfig()}) end)
+        local themeButton = button(dock, "THEME ENGINE", theme, 34); themeButton.Size = UDim2.fromOffset(130, 34); themeButton.LayoutOrder = 2
+        themeButton.Activated:Connect(function() self.Library:CycleTheme() end)
+        local help = button(dock, "QUICK HELP", theme, 34); help.Size = UDim2.fromOffset(110, 34); help.LayoutOrder = 3
+        help.Activated:Connect(function() self.Library:Notify({Title = "FrogX PRISM", Content = "Use the sidebar to navigate. Press Ctrl+K to search and RightShift to minimize."}) end)
+        if self._relayout then self._relayout() end
+        return tab
+    end
+
+    function win:Popup(popupOptions)
+        popupOptions = popupOptions or {}
+        local theme = self.Library.Theme
+        local overlay = make("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.35, Size = UDim2.fromScale(1, 1), ZIndex = 40}, gui)
+        local card = make("Frame", {BackgroundColor3 = theme.Panel, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(340, 190), ZIndex = 41}, overlay)
+        round(card, 15); outline(card, theme.Accent, 0.1, 1.5); padding(card, 16)
+        local heading = text(card, popupOptions.Title or "Confirm Action", 15, theme.Text, true); heading.ZIndex = 42; heading.Size = UDim2.new(1, 0, 0, 24)
+        local body = text(card, popupOptions.Content or "Are you sure?", 11, theme.Muted, false); body.ZIndex = 42; body.Position = UDim2.fromOffset(0, 32); body.Size = UDim2.new(1, 0, 0, 62); body.TextWrapped = true; body.TextYAlignment = Enum.TextYAlignment.Top
+        local yes = button(card, popupOptions.ConfirmText or "Confirm", theme, 34); yes.ZIndex = 42; yes.Position = UDim2.new(0, 0, 1, -40); yes.Size = UDim2.new(0.48, 0, 0, 34)
+        local no = button(card, popupOptions.CancelText or "Cancel", theme, 34); no.ZIndex = 42; no.Position = UDim2.new(0.52, 0, 1, -40); no.Size = UDim2.new(0.48, 0, 0, 34)
+        yes.Activated:Connect(function() if popupOptions.Callback then task.spawn(popupOptions.Callback) end; overlay:Destroy() end)
+        no.Activated:Connect(function() overlay:Destroy() end)
+        return overlay
+    end
+
+    function win:Destroy()
+        for _, connection in ipairs(conns) do pcall(function() connection:Disconnect() end) end
+        conns = {}
+        if viewportConnection then viewportConnection:Disconnect(); viewportConnection = nil end
+        if gui then gui:Destroy() end
+        local index = table.find(self.Library.Windows, self)
+        if index then table.remove(self.Library.Windows, index) end
+    end
+
+    -- Responsive columns: keep the center panel usable on narrow viewports.
+    responsive = function()
+        local camera = workspace.CurrentCamera
+        if not camera then return end
+        local viewport = camera.ViewportSize
+        local narrow = viewport.X < 850
+        local ultraNarrow = viewport.X < 520
+        right.Visible = win._monitorWanted and not narrow
+        search.Visible = not narrow
+        brand.Size = UDim2.fromOffset(narrow and 150 or 220, 24)
+        sub.Visible = not narrow
+        vip.Size = UDim2.fromOffset(narrow and 64 or 76, 36)
+        vip.Position = UDim2.new(1, -54, 0, 13)
+        local sidebarWidth = narrow and (ultraNarrow and 48 or 58) or 178
+        sidebar.Size = UDim2.new(0, sidebarWidth, 1, -62)
+        profile.Visible = not narrow
+        navTitle.Visible = not narrow
+        core.Visible = not narrow
+        nav.Position = UDim2.fromOffset(0, narrow and 8 or 112)
+        nav.Size = UDim2.new(1, 0, 1, narrow and -16 or -166)
+        for _, navItem in ipairs(nav:GetChildren()) do
+            if navItem:IsA("TextButton") then
+                local full = navItem:GetAttribute("FullText") or navItem.Text
+                navItem.TextXAlignment = narrow and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left
+                navItem.Text = narrow and string.sub(full, 1, 1) or full
+            end
+        end
+        -- Reserve room for the performance panel (198px + margins) only while it is visible.
+        local rightReserve = right.Visible and 222 or 12
+        content.Position = UDim2.fromOffset(sidebarWidth + 12, 72)
+        content.Size = UDim2.new(1, -(sidebarWidth + 12 + rightReserve), 1, -84)
+        if win._dashboardRefs then
+            local refs = win._dashboardRefs
+            refs.Grid.CellSize = ultraNarrow and UDim2.new(1, -4, 0, 66) or (narrow and UDim2.new(0.5, -6, 0, 76) or UDim2.new(1 / 3, -8, 0, 76))
+            if ultraNarrow then
+                refs.Grid.CellPadding = UDim2.fromOffset(6, 6)
+                refs.Grid.Parent.Size = UDim2.new(1, -4, 0, 426)
+            else
+                refs.Grid.CellPadding = UDim2.fromOffset(8, 8)
+                refs.Grid.Parent.Size = UDim2.new(1, -4, 0, narrow and 244 or 164)
+            end
+            refs.Crystal.Visible = not narrow
+            refs.Headline.TextSize = narrow and 16 or 23
+            refs.Headline.Size = UDim2.new(1, narrow and -36 or -180, 0, 34)
+            refs.Description.Size = UDim2.new(1, narrow and -36 or -190, 0, 22)
+            refs.Explore.Size = UDim2.fromOffset(narrow and 150 or 180, 36)
+        end
+    end
+    win._relayout = responsive
+    responsive()
+
+    return win
+end
+
 function FrogX:Destroy()
-    for _, win in ipairs(self.Windows) do pcall(function() win:Destroy() end) end
+    for i = #self.Windows, 1, -1 do
+        local win = self.Windows[i]
+        pcall(function() win:Destroy() end)
+    end
     for _, connection in ipairs(self.Connections) do pcall(function() connection:Disconnect() end) end
     self.Windows = {}; self.Connections = {}
 end
 
 FrogX.Themes = Themes
+FrogX.ThemeOrder = ThemeOrder
 return FrogX
