@@ -14,7 +14,7 @@ local LocalPlayer = Players.LocalPlayer
 
 local FrogX = {}
 FrogX.__index = FrogX
-FrogX.Version = "4.0.0-PRISM"
+FrogX.Version = "4.1.0-PRISM"
 
 local Themes = {
     Prism = {
@@ -70,8 +70,15 @@ end
 local function horizontal(parent, gap)
     return create("UIListLayout", {FillDirection=Enum.FillDirection.Horizontal, SortOrder=Enum.SortOrder.LayoutOrder, Padding=UDim.new(0,gap or 8), VerticalAlignment=Enum.VerticalAlignment.Center}, parent)
 end
-local function tween(obj, duration, props)
-    local t = TweenService:Create(obj, TweenInfo.new(duration or 0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), props)
+local activeTweens = setmetatable({}, {__mode = "k"})
+local function tween(obj, duration, props, style, direction)
+    if not obj or not obj.Parent then return nil end
+    local previous = activeTweens[obj]
+    if previous then pcall(function() previous:Cancel() end) end
+    local info = TweenInfo.new(duration or 0.24, style or Enum.EasingStyle.Quint, direction or Enum.EasingDirection.Out)
+    local t = TweenService:Create(obj, info, props)
+    activeTweens[obj] = t
+    t.Completed:Connect(function() if activeTweens[obj] == t then activeTweens[obj] = nil end end)
     t:Play()
     return t
 end
@@ -144,22 +151,28 @@ function FrogX:CreateWindow(options)
     local old = playerGui:FindFirstChild(options.GuiName or "FrogX_PRISM")
     if old then old:Destroy() end
 
-    local gui = create("ScreenGui", {Name=options.GuiName or "FrogX_PRISM", ResetOnSpawn=false, ZIndexBehavior=Enum.ZIndexBehavior.Sibling, IgnoreGuiInset=true}, playerGui)
+    local gui = create("ScreenGui", {Name=options.GuiName or "FrogX_PRISM", ResetOnSpawn=false, ZIndexBehavior=Enum.ZIndexBehavior.Sibling, IgnoreGuiInset=true, DisplayOrder=options.DisplayOrder or 80}, playerGui)
     local scale = create("UIScale", {Scale=1}, gui)
     local root = create("Frame", {Name="PrismWindow", AnchorPoint=Vector2.new(.5,.5), Position=UDim2.fromScale(.5,.5),
-        Size=UDim2.fromOffset(1060,690), BackgroundColor3=theme.Background, ClipsDescendants=false}, gui)
+        Size=UDim2.fromOffset(1060,690), BackgroundColor3=theme.Background, ClipsDescendants=true}, gui)
     round(root, 24); outline(root, theme.Accent, 0.08, 1.6)
     create("UIGradient", {Color=ColorSequence.new({ColorSequenceKeypoint.new(0,theme.Background),ColorSequenceKeypoint.new(0.55,theme.Panel),ColorSequenceKeypoint.new(1,Color3.fromRGB(28,10,52))}), Rotation=28}, root)
     local glow = create("Frame", {Name="AmbientGlow", BackgroundColor3=theme.Accent, BackgroundTransparency=0.88, Size=UDim2.new(1,80,1,80), Position=UDim2.fromOffset(-40,-40), ZIndex=0}, root)
     round(glow, 30)
 
+    local compact = false
+    local targetRootSize = Vector2.new(1060,690)
     local function fit()
         local cam = workspace.CurrentCamera
         if not cam then return end
         local v = cam.ViewportSize
-        local factor = math.min((v.X-20)/1060, (v.Y-20)/690, 1)
-        scale.Scale = math.max(0.34, factor)
-        root.Size = UDim2.fromOffset(1060,690)
+        local w = math.max(280, math.min(1060, v.X - 20))
+        local h = math.max(300, math.min(690, v.Y - 24))
+        targetRootSize = Vector2.new(w,h)
+        compact = v.X < 620
+        scale.Scale = 1
+        root.Size = UDim2.fromOffset(w,h)
+        root.Position = UDim2.fromScale(.5,.5)
     end
     fit()
     local viewportConn
@@ -202,21 +215,7 @@ function FrogX:CreateWindow(options)
     local main = create("Frame",{BackgroundTransparency=1,Position=UDim2.fromOffset(188,0),Size=UDim2.new(1,-188,1,0)},body)
     local pageHolder = create("Frame",{BackgroundTransparency=1,Size=UDim2.new(1,-242,1,0)},main)
     local rightRail = create("Frame",{BackgroundTransparency=1,AnchorPoint=Vector2.new(1,0),Position=UDim2.new(1,0,0,0),Size=UDim2.new(0,230,1,0)},main)
-    local function applyResponsive()
-        local cam = workspace.CurrentCamera
-        local width = cam and cam.ViewportSize.X or 1280
-        if width < 1050 then
-            rightRail.Visible = false
-            pageHolder.Size = UDim2.new(1,0,1,0)
-        else
-            rightRail.Visible = true
-            pageHolder.Size = UDim2.new(1,-242,1,0)
-        end
-    end
-    applyResponsive()
-    if workspace.CurrentCamera then
-        table.insert(self.Connections, workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(applyResponsive))
-    end
+    local applyResponsive
     local pages = {}
     local tabs = {}
     local activeTab
@@ -274,6 +273,7 @@ function FrogX:CreateWindow(options)
     local heroTitle = label(hero,options.HeroTitle or "PRISM UI PRO",36,theme.Text,true); heroTitle.Position=UDim2.fromOffset(20,52); heroTitle.Size=UDim2.new(1,-250,0,52)
     local heroDesc = label(hero,options.HeroSubtitle or "A new dimension of Roblox interfaces.",13,theme.Muted,false); heroDesc.Position=UDim2.fromOffset(23,108); heroDesc.Size=UDim2.new(1,-260,0,24)
     local heroButton = button(hero,"Explore Components   →",theme,40); heroButton.Position=UDim2.fromOffset(22,150); heroButton.Size=UDim2.fromOffset(205,40); heroButton.BackgroundColor3=theme.Accent
+    heroButton.MouseButton1Click:Connect(function() search:CaptureFocus() end)
     local crystal = label(hero,"◇",112,theme.Accent2,true); crystal.TextXAlignment=Enum.TextXAlignment.Center; crystal.Position=UDim2.new(1,-210,0,32); crystal.Size=UDim2.fromOffset(170,140)
     local sectionHead = label(homePage,"FEATURE COLLECTION",11,theme.Text,true); sectionHead.Size=UDim2.new(1,0,0,20); sectionHead.LayoutOrder=2
     local featureGrid = create("Frame",{BackgroundTransparency=1,Size=UDim2.new(1,0,0,188)},homePage); featureGrid.LayoutOrder=3
@@ -284,6 +284,23 @@ function FrogX:CreateWindow(options)
         local glyph=label(tile,item[1],24,theme.Accent2,true); glyph.Position=UDim2.fromOffset(12,8); glyph.Size=UDim2.fromOffset(32,32)
         local t=label(tile,item[2],11,theme.Text,true); t.Position=UDim2.fromOffset(12,42); t.Size=UDim2.new(1,-20,0,17)
         local d=label(tile,item[3],8,theme.Muted,false); d.Position=UDim2.fromOffset(12,60); d.Size=UDim2.new(1,-20,0,15)
+        local hit=create("TextButton",{Name="FeatureAction",Text="",AutoButtonColor=false,BackgroundTransparency=1,Size=UDim2.fromScale(1,1),ZIndex=tile.ZIndex+2},tile)
+        hit.MouseButton1Click:Connect(function()
+            if i==1 or i==2 then
+                search:CaptureFocus()
+            elseif i==3 then
+                local names={"Prism","Midnight","Obsidian"}; local current=self.ThemeName; local nextIndex=1
+                for index,n in ipairs(names) do if n==current then nextIndex=(index%#names)+1 end end
+                self:SetTheme(names[nextIndex])
+                self:Notify({Title="Theme Engine",Content="Theme changed to "..names[nextIndex],Duration=2.5})
+            elseif i==4 then
+                self:Notify({Title="Widget Dock",Content="Add live actions with Window:CreateDashboardWidget({Name, Callback}).",Duration=3})
+            elseif i==5 then
+                self:Notify({Title="Configuration",Content="Export: Library:GetConfig()  |  Import: Library:LoadConfig(json)",Duration=3})
+            elseif i==6 then
+                self:Notify({Title="Live Monitor",Content="FPS is sampled automatically while this window is open.",Duration=2.5})
+            end
+        end)
     end
     local dock = card(homePage,theme,UDim2.new(1,0,0,64)); dock.LayoutOrder=4
     local dockTitle=label(dock,"QUICK DOCK",9,theme.Muted,true); dockTitle.Position=UDim2.fromOffset(12,5); dockTitle.Size=UDim2.fromOffset(85,16)
@@ -292,9 +309,46 @@ function FrogX:CreateWindow(options)
         local b=button(dockRow,text,theme,36); b.Size=UDim2.new(0,118,0,36); b.MouseButton1Click:Connect(callback); return b
     end
 
-    local dashboardTab={Name="Dashboard",Page=homePage,Nav=button(nav,"⌂   Dashboard",theme,38),Elements={}}
+    local dashboardTab={Name="Dashboard",Icon="⌂",Page=homePage,Nav=button(nav,"⌂   Dashboard",theme,38),Elements={}}
     dashboardTab.Nav.TextXAlignment=Enum.TextXAlignment.Left; dashboardTab.Nav.LayoutOrder=0
     table.insert(tabs,dashboardTab)
+    applyResponsive = function()
+        local cam = workspace.CurrentCamera
+        local width = cam and cam.ViewportSize.X or 1280
+        compact = width < 620
+        rightRail.Visible = width >= 1050
+        pageHolder.Size = rightRail.Visible and UDim2.new(1,-242,1,0) or UDim2.new(1,0,1,0)
+        if compact then
+            search.Visible=false; vip.Visible=false; sub.Visible=false
+            brand.Size=UDim2.new(0,150,1,0); brand.TextSize=13
+            sidebar.Size = UDim2.new(0,58,1,0)
+            local sidePad = sidebar:FindFirstChildOfClass("UIPadding")
+            if sidePad then sidePad.PaddingLeft=UDim.new(0,5); sidePad.PaddingRight=UDim.new(0,5) end
+            profile.Visible=false; navLabel.Visible=false; nav.Position=UDim2.fromOffset(0,8); nav.Size=UDim2.new(1,0,1,-66)
+            bottomProfile.Visible=false; main.Position=UDim2.fromOffset(68,0); main.Size=UDim2.new(1,-68,1,0)
+            heroTitle.TextSize=24; heroDesc.TextSize=10; crystal.Visible=false
+            heroEyebrow.Size=UDim2.new(1,-24,0,18); heroTitle.Size=UDim2.new(1,-24,0,40); heroDesc.Size=UDim2.new(1,-24,0,30)
+            heroButton.Size=UDim2.new(1,-44,0,36); heroButton.Position=UDim2.fromOffset(22,155)
+            featureGrid:FindFirstChildOfClass("UIGridLayout").CellSize=UDim2.new(.5,-6,0,88)
+            for _,tab in ipairs(tabs) do tab.Nav.Text=tab.Icon or "◇"; tab.Nav.TextXAlignment=Enum.TextXAlignment.Center; tab.Nav.TextSize=18 end
+        else
+            search.Visible=true; vip.Visible=true; sub.Visible=true
+            brand.Size=UDim2.new(0,220,1,0); brand.TextSize=16
+            sidebar.Size=UDim2.new(0,174,1,0)
+            local sidePad=sidebar:FindFirstChildOfClass("UIPadding")
+            if sidePad then sidePad.PaddingLeft=UDim.new(0,10); sidePad.PaddingRight=UDim.new(0,10) end
+            profile.Visible=true; navLabel.Visible=true; nav.Position=UDim2.fromOffset(0,144); nav.Size=UDim2.new(1,0,1,-208)
+            bottomProfile.Visible=true; main.Position=UDim2.fromOffset(188,0); main.Size=UDim2.new(1,-188,1,0)
+            heroTitle.TextSize=36; heroDesc.TextSize=13; crystal.Visible=true
+            heroEyebrow.Size=UDim2.new(1,-250,0,18); heroTitle.Size=UDim2.new(1,-250,0,52); heroDesc.Size=UDim2.new(1,-260,0,24)
+            heroButton.Size=UDim2.fromOffset(205,40); heroButton.Position=UDim2.fromOffset(22,150)
+            featureGrid:FindFirstChildOfClass("UIGridLayout").CellSize=UDim2.new(.333,-8,0,88)
+            for _,tab in ipairs(tabs) do tab.Nav.Text=(tab.Icon or "◇").."   "..tab.Name; tab.Nav.TextXAlignment=Enum.TextXAlignment.Left; tab.Nav.TextSize=12 end
+        end
+    end
+    if workspace.CurrentCamera then
+        table.insert(self.Connections,workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(function() fit(); applyResponsive() end))
+    end
     dashboardTab.Nav.MouseButton1Click:Connect(function() activate(dashboardTab) end)
     dockButton("Save Config",function() self:Notify({Title="Configuration",Content="Config JSON is ready via GetConfig().",Duration=3}) end)
     dockButton("Theme Store",function() self:Notify({Title="Theme Engine",Content="Use Library:SetTheme('Prism' / 'Midnight' / 'Obsidian').",Duration=3}) end)
@@ -304,9 +358,10 @@ function FrogX:CreateWindow(options)
         statValue.Text=tostring(fpsText or "-- FPS")
         statSub.Text=tostring(detail or "Client performance monitor")
     end
+    local island
     function window:RefreshTheme()
         local t=self.Library.Theme
-        root.BackgroundColor3=t.Background; sidebar.BackgroundColor3=t.Panel
+        root.BackgroundColor3=t.Background; sidebar.BackgroundColor3=t.Panel; if island then island.BackgroundColor3=Color3.fromRGB(5,5,10) end
         for _,tab in ipairs(tabs) do
             tab.Nav.BackgroundColor3=(tab==activeTab) and t.Accent or t.Panel2
             tab.Nav.TextColor3=(tab==activeTab) and Color3.new(1,1,1) or t.Muted
@@ -318,9 +373,12 @@ function FrogX:CreateWindow(options)
         tabOptions=tabOptions or {}
         local name=tabOptions.Name or "Tab"
         local page=makePage(name)
-        local navButton=button(nav,(tabOptions.Icon or "◇").."   "..name, self.Library.Theme,38)
-        navButton.TextXAlignment=Enum.TextXAlignment.Left; navButton.LayoutOrder=#tabs+1
-        local tab={Window=self,Name=name,Page=page,Nav=navButton,Elements={}}
+        local tabIcon=tabOptions.Icon or "◇"
+        local navButton=button(nav,compact and tabIcon or (tabIcon.."   "..name), self.Library.Theme,38)
+        navButton.TextXAlignment=compact and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left
+        navButton.TextSize=compact and 18 or 12
+        navButton.LayoutOrder=#tabs+1
+        local tab={Window=self,Name=name,Icon=tabIcon,Page=page,Nav=navButton,Elements={}}
         navButton.MouseButton1Click:Connect(function() activate(tab) end)
         table.insert(tabs,tab)
         function tab:CreateSection(sectionOptions)
@@ -454,7 +512,8 @@ function FrogX:CreateWindow(options)
     end
     function window:Popup(o)
         o=o or {}; local overlay=create("TextButton",{Text="",AutoButtonColor=false,BackgroundColor3=Color3.new(0,0,0),BackgroundTransparency=.35,Size=UDim2.fromScale(1,1),ZIndex=80},gui)
-        local panel=card(overlay,self.Library.Theme,UDim2.fromOffset(360,190)); panel.AnchorPoint=Vector2.new(.5,.5);panel.Position=UDim2.fromScale(.5,.5);panel.ZIndex=81;padding(panel,16,14)
+        local cam=workspace.CurrentCamera; local vw=cam and cam.ViewportSize.X or 800; local panelWidth=math.min(360,math.max(260,vw-32))
+        local panel=card(overlay,self.Library.Theme,UDim2.fromOffset(panelWidth,190)); panel.AnchorPoint=Vector2.new(.5,.5);panel.Position=UDim2.fromScale(.5,.5);panel.ZIndex=81;padding(panel,16,14)
         local h=label(panel,o.Title or "Confirm",16,self.Library.Theme.Text,true);h.ZIndex=82;h.Size=UDim2.new(1,0,0,26)
         local d=label(panel,o.Content or "Continue?",11,self.Library.Theme.Muted,false);d.ZIndex=82;d.Position=UDim2.fromOffset(0,34);d.Size=UDim2.new(1,0,0,60);d.TextWrapped=true;d.TextYAlignment=Enum.TextYAlignment.Top
         local yes=button(panel,o.ConfirmText or "Confirm",self.Library.Theme,36);yes.ZIndex=82;yes.Position=UDim2.new(0,0,1,-42);yes.Size=UDim2.new(.48,0,0,36)
@@ -462,9 +521,11 @@ function FrogX:CreateWindow(options)
         yes.MouseButton1Click:Connect(function()safeCallback(o.Callback);overlay:Destroy()end);no.MouseButton1Click:Connect(function()overlay:Destroy()end)
         return overlay
     end
-    function window:Destroy() if viewportConn then viewportConn:Disconnect() end; gui:Destroy() end
+    function window:Destroy() if viewportConn then viewportConn:Disconnect() end; if gui then gui:Destroy() end end
 
     -- Search and keyboard shortcuts
+    local minimized = false
+    local restoreWindow, minimizeWindow
     local function filter(query)
         query=string.lower(query or "")
         if query=="" then
@@ -482,16 +543,46 @@ function FrogX:CreateWindow(options)
     local inputConn=UserInputService.InputBegan:Connect(function(input,processed)
         if processed then return end
         if input.KeyCode==Enum.KeyCode.K and (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)) then search:CaptureFocus() end
-        if input.KeyCode==Enum.KeyCode.Escape then if search:IsFocused() then search:ReleaseFocus();search.Text="" else gui.Enabled=not gui.Enabled end end
+        if input.KeyCode==Enum.KeyCode.Escape then if search:IsFocused() then search:ReleaseFocus();search.Text="" elseif minimized then restoreWindow() else minimizeWindow() end end
     end)
     table.insert(self.Connections,inputConn)
     close.MouseButton1Click:Connect(function()window:Destroy()end)
-    local minimized=false
-    minimize.MouseButton1Click:Connect(function()
-        minimized=not minimized; body.Visible=not minimized; root.Size=minimized and UDim2.fromOffset(420,76) or UDim2.fromOffset(1060,690)
-    end)
+    -- iPhone Dynamic-Island-inspired minimize dock. The island remains tappable on every screen size.
+    island = create("TextButton", {Name="PrismIsland", Text="", AutoButtonColor=false, Visible=false,
+        AnchorPoint=Vector2.new(.5,0), Position=UDim2.new(.5,0,0,-56), Size=UDim2.fromOffset(204,42),
+        BackgroundColor3=Color3.fromRGB(5,5,10), ZIndex=200}, gui)
+    round(island,22); outline(island,theme.Stroke,.12,1.2)
+    local islandDot = create("Frame", {BackgroundColor3=theme.Accent2, Position=UDim2.fromOffset(13,17), Size=UDim2.fromOffset(8,8), ZIndex=201}, island); round(islandDot,8)
+    local islandText = create("TextLabel", {BackgroundTransparency=1, Text="FROGX  /  PRISM", Font=Enum.Font.GothamBold,
+        TextSize=10, TextColor3=theme.Text, TextXAlignment=Enum.TextXAlignment.Left,
+        Position=UDim2.fromOffset(29,0), Size=UDim2.new(1,-58,1,0), ZIndex=201}, island)
+    local islandArrow = create("TextLabel", {BackgroundTransparency=1, Text="⌄", Font=Enum.Font.GothamBold,
+        TextSize=17, TextColor3=theme.Muted, AnchorPoint=Vector2.new(1,.5), Position=UDim2.new(1,-10,.5,0),
+        Size=UDim2.fromOffset(18,24), ZIndex=201}, island)
+    minimized=false
+    restoreWindow=function()
+        if not minimized then return end
+        minimized=false
+        root.Visible=true
+        root.Size=UDim2.fromOffset(220,54)
+        root.Position=UDim2.fromScale(.5,.5)
+        tween(root,.34,{Size=UDim2.fromOffset(targetRootSize.X,targetRootSize.Y)},Enum.EasingStyle.Quint)
+        tween(island,.22,{Position=UDim2.new(.5,0,0,-60)})
+        task.delay(.18,function() if not minimized then island.Visible=false end end)
+    end
+    minimizeWindow=function()
+        if minimized then return end
+        minimized=true
+        island.Visible=true
+        island.Position=UDim2.new(.5,0,0,-56)
+        tween(island,.34,{Position=UDim2.new(.5,0,0,10)},Enum.EasingStyle.Quint)
+        tween(root,.25,{Size=UDim2.fromOffset(220,54)},Enum.EasingStyle.Quint)
+        task.delay(.18,function() if minimized then root.Visible=false end end)
+    end
+    minimize.MouseButton1Click:Connect(minimizeWindow)
+    island.MouseButton1Click:Connect(restoreWindow)
 
-    -- Drag support: top area only; touch and mouse.
+    -- Drag support: mouse and touch, with viewport clamping so the window cannot be lost off-screen.
     local dragging, dragInput, dragStart, startPosition
     top.InputBegan:Connect(function(input)
         if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
@@ -500,9 +591,18 @@ function FrogX:CreateWindow(options)
         end
     end)
     top.InputChanged:Connect(function(input)if input.UserInputType==Enum.UserInputType.MouseMovement or input.UserInputType==Enum.UserInputType.Touch then dragInput=input end end)
-    UserInputService.InputChanged:Connect(function(input)
-        if dragging and input==dragInput then local delta=input.Position-dragStart;root.Position=UDim2.new(startPosition.X.Scale,startPosition.X.Offset+delta.X,startPosition.Y.Scale,startPosition.Y.Offset+delta.Y)end
+    local dragConn=UserInputService.InputChanged:Connect(function(input)
+        if dragging and input==dragInput then
+            local delta=input.Position-dragStart
+            local cam=workspace.CurrentCamera
+            local viewport=cam and cam.ViewportSize or Vector2.new(1280,720)
+            local halfX=root.AbsoluteSize.X/2; local halfY=root.AbsoluteSize.Y/2
+            local px=math.clamp(startPosition.X.Offset+delta.X, halfX-viewport.X/2+8, viewport.X/2-halfX-8)
+            local py=math.clamp(startPosition.Y.Offset+delta.Y, halfY-viewport.Y/2+8, viewport.Y/2-halfY-8)
+            root.Position=UDim2.new(.5,px,.5,py)
+        end
     end)
+    table.insert(self.Connections,dragConn)
 
     -- Avatar thumbnail loaded asynchronously.
     if LocalPlayer then
@@ -512,7 +612,20 @@ function FrogX:CreateWindow(options)
         end)
     end
 
+    fit()
+    applyResponsive()
     activate(dashboardTab)
+    -- Real client FPS sampling; SetStats() can still override the display manually.
+    local fpsFrames, fpsElapsed, fpsConn = 0, 0, nil
+    fpsConn = RunService.RenderStepped:Connect(function(dt)
+        fpsFrames = fpsFrames + 1
+        fpsElapsed = fpsElapsed + dt
+        if fpsElapsed >= 1 then
+            statValue.Text = tostring(math.floor(fpsFrames / fpsElapsed + 0.5)) .. " FPS"
+            fpsFrames, fpsElapsed = 0, 0
+        end
+    end)
+    table.insert(self.Connections, fpsConn)
     function self:Notify(data)
         data=data or {}; local t=self.Theme
         local toast=create("Frame",{BackgroundColor3=t.Panel,Size=UDim2.new(1,0,0,72),ZIndex=60},toastHolder);round(toast,14);outline(toast,t.Accent,.12,1.4)
