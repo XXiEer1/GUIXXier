@@ -231,7 +231,11 @@ function FrogX:Notify(data)
 end
 
 function FrogX:CreateWindow(options)
+    if type(options) == "string" then options = {Name = options} end
     options = options or {}
+    if options.Theme and Themes[options.Theme] and options.Theme ~= self.ThemeName then
+        self:SetTheme(options.Theme)
+    end
     local th = self.Theme
     -- Candidate hosts, in order: options.Parent, gethui() (if the executor has it), PlayerGui.
     local hosts = {}
@@ -310,7 +314,7 @@ function FrogX:CreateWindow(options)
     track(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCamera))
 
     local top = make("Frame", {BackgroundColor3 = th.Panel, Size = UDim2.new(1, 0, 0, 62), BorderSizePixel = 0}, root)
-    local brand = text(top, options.Title or "FROGX  /  PRISM", 16, th.Text, true)
+    local brand = text(top, options.Title or options.Name or "FROGX  /  PRISM", 16, th.Text, true)
     brand.Position = UDim2.fromOffset(22, 10); brand.Size = UDim2.fromOffset(220, 24)
     local sub = text(top, options.Subtitle or "PREMIUM INTERFACE FRAMEWORK", 8, th.Muted, false)
     sub.Position = UDim2.fromOffset(23, 34); sub.Size = UDim2.fromOffset(220, 14)
@@ -591,6 +595,7 @@ function FrogX:CreateWindow(options)
     end
 
     function win:CreateTab(tabOptions)
+        if type(tabOptions) == "string" then tabOptions = {Name = tabOptions} end
         tabOptions = tabOptions or {}
         local tabName = tabOptions.Name or "Tab"
         local tab
@@ -630,6 +635,7 @@ function FrogX:CreateWindow(options)
         if #self.Tabs == 1 then tab:Activate() end
 
         function tab:CreateSection(sectionOptions)
+            if type(sectionOptions) == "string" then sectionOptions = {Name = sectionOptions} end
             sectionOptions = sectionOptions or {}
             local owner = self
             local library = owner.Window.Library
@@ -669,6 +675,7 @@ function FrogX:CreateWindow(options)
             function section:CreateToggle(o)
                 o = o or {}
                 local key = o.Name or "Toggle"
+                if o.Default == nil then o.Default = o.CurrentValue end
                 local state = o.Default == true
                 local row = make("Frame", {BackgroundColor3 = theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 54)}, wrap)
                 round(row, 11); padding(row, 10)
@@ -698,6 +705,7 @@ function FrogX:CreateWindow(options)
             function section:CreateSlider(o)
                 o = o or {}
                 local key = o.Name or "Slider"
+                if o.Default == nil then o.Default = o.CurrentValue end
                 local min = (o.Range and o.Range[1]) or 0
                 local max = (o.Range and o.Range[2]) or 100
                 local step = (o.Increment and o.Increment > 0) and o.Increment or 1
@@ -764,6 +772,10 @@ function FrogX:CreateWindow(options)
             function section:CreateDropdown(o)
                 o = o or {}
                 local key = o.Name or "Dropdown"
+                if o.Default == nil then
+                    local current = o.CurrentOption
+                    o.Default = type(current) == "table" and current[1] or current
+                end
                 local choices = o.Options or {}
                 local selected = o.Default or choices[1] or "Select"
                 local holder = make("Frame", {BackgroundColor3 = theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 68), ClipsDescendants = true}, wrap)
@@ -824,6 +836,8 @@ function FrogX:CreateWindow(options)
             function section:CreateInput(o)
                 o = o or {}
                 local key = o.Name or "Input"
+                if o.Placeholder == nil then o.Placeholder = o.PlaceholderText end
+                if o.Default == nil then o.Default = o.CurrentValue end
                 local holder = make("Frame", {BackgroundColor3 = theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 66)}, wrap)
                 round(holder, 11); padding(holder, 9)
                 local label = text(holder, key, 11, theme.Text, true); label.Size = UDim2.new(1, 0, 0, 18)
@@ -852,7 +866,12 @@ function FrogX:CreateWindow(options)
             function section:CreateKeybind(o)
                 o = o or {}
                 local configKey = o.Name or "Keybind"
-                local key = o.Default or Enum.KeyCode.RightShift
+                local key = o.Default
+                if not key and type(o.CurrentKeybind) == "string" then
+                    local okKey, parsed = pcall(function() return Enum.KeyCode[o.CurrentKeybind] end)
+                    if okKey then key = parsed end
+                end
+                key = key or Enum.KeyCode.RightShift
                 local listening = false
                 local row = make("Frame", {BackgroundColor3 = theme.Card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 44)}, wrap)
                 round(row, 11); padding(row, 8)
@@ -888,6 +907,7 @@ function FrogX:CreateWindow(options)
             function section:CreateColorPicker(o)
                 o = o or {}
                 local key = o.Name or "Color"
+                if o.Default == nil then o.Default = o.Color end
                 local palette = o.Colors or {
                     Color3.fromRGB(164, 73, 255), Color3.fromRGB(80, 160, 255), Color3.fromRGB(54, 225, 168),
                     Color3.fromRGB(255, 203, 112), Color3.fromRGB(255, 91, 120), Color3.fromRGB(245, 241, 255)
@@ -959,6 +979,24 @@ function FrogX:CreateWindow(options)
             end
 
             return section
+        end
+
+        -- Rayfield-style: elements can be created straight on the tab. They go into the
+        -- most recent section (an automatic one named after the tab if none exists yet).
+        local rawCreateSection = tab.CreateSection
+        local lastSection
+        function tab:CreateSection(sectionOptions)
+            lastSection = rawCreateSection(self, sectionOptions)
+            return lastSection
+        end
+        for _, method in ipairs({
+            "CreateButton", "CreateToggle", "CreateSlider", "CreateDropdown", "CreateInput",
+            "CreateKeybind", "CreateColorPicker", "CreateLabel", "CreateParagraph"
+        }) do
+            tab[method] = function(self, ...)
+                if not lastSection then lastSection = rawCreateSection(self, {Name = tabName}) end
+                return lastSection[method](lastSection, ...)
+            end
         end
 
         -- Re-apply responsive layout so new tabs get the correct (short/long) label.
@@ -1170,4 +1208,9 @@ end
 
 FrogX.Themes = Themes
 FrogX.ThemeOrder = ThemeOrder
-return FrogX
+
+-- Rayfield-style usage: the loadstring result is a ready-to-use instance, so
+--   local FrogX = loadstring(game:HttpGet(url))()
+--   local Window = FrogX:CreateWindow({Name = "..."})
+-- works directly. FrogX.new(...) is still available for extra instances.
+return FrogX.new()
