@@ -233,16 +233,30 @@ end
 function FrogX:CreateWindow(options)
     options = options or {}
     local th = self.Theme
-    local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+    -- Candidate hosts, in order: options.Parent, gethui() (if the executor has it), PlayerGui.
+    local hosts = {}
+    if typeof(options.Parent) == "Instance" then table.insert(hosts, options.Parent) end
+    local okHui, hui = pcall(function() return gethui and gethui() end)
+    if okHui and typeof(hui) == "Instance" then table.insert(hosts, hui) end
+    table.insert(hosts, LocalPlayer:WaitForChild("PlayerGui"))
     if #self.Windows == 0 then
-        local old = playerGui:FindFirstChild("FrogX_PRISM")
-        if old then old:Destroy() end
+        for _, host in ipairs(hosts) do
+            pcall(function()
+                local old = host:FindFirstChild("FrogX_PRISM")
+                if old then old:Destroy() end
+            end)
+        end
     end
     local gui = make("ScreenGui", {
         Name = "FrogX_PRISM", ResetOnSpawn = false,
         ZIndexBehavior = Enum.ZIndexBehavior.Sibling, IgnoreGuiInset = false,
         DisplayOrder = 900
-    }, playerGui)
+    })
+    for _, host in ipairs(hosts) do
+        local ok = pcall(function() gui.Parent = host end)
+        if ok and gui.Parent == host then break end
+    end
+    if not gui.Parent then warn("[FrogX] could not parent the ScreenGui to any host") end
 
     -- Per-window bookkeeping -------------------------------------------------
     local conns = {}
